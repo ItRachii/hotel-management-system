@@ -6,8 +6,10 @@ it from the backend directory with:
     .venv/Scripts/python -m uvicorn app.main:create_app --factory
 """
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 
 from fastapi import FastAPI
@@ -22,6 +24,8 @@ from app.config import settings
 from app.retention import purge_movement
 from app.store import EventStore
 
+_log = logging.getLogger(__name__)
+
 
 def create_app(database_url: str | None = None) -> FastAPI:
     engine = _engine(database_url or settings.DATABASE_URL)
@@ -31,14 +35,20 @@ def create_app(database_url: str | None = None) -> FastAPI:
     bookings = BookingService(engine, publish=bus.publish)
     bookings.create_tables()
     bus.replay()
-    if purge_movement(store, now=datetime.now(UTC),
-                      retention_days=settings.MOVEMENT_RETENTION_DAYS):
-        bus.replay()  # so that the state matches what is now in the log
+    _apply_retention(store, bus)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        yield
-        engine.dispose()
+        stop = asyncio.Event()
+        app.state.purge_task = asyncio.create_task(_purge_periodically(store, bus, stop))
+        try:
+            yield
+        finally:
+            # Not cancelled: a purge under way runs in a thread, which would carry
+            # on after the database had been closed.
+            stop.set()
+            await app.state.purge_task
+            engine.dispose()
 
     app = FastAPI(title="Hotel room turnover", lifespan=lifespan)
     app.state.store = store
@@ -47,6 +57,29 @@ def create_app(database_url: str | None = None) -> FastAPI:
     app.include_router(api.router)
     app.add_exception_handler(RequestValidationError, api.invalid_request)
     return app
+
+
+def _apply_retention(store: EventStore, bus: Bus) -> None:
+    """Delete movements past the retention period, and bring the state into line.
+
+    Replay holds the bus lock and swaps in the finished state, so no request
+    sees it half built, and nothing is published while it reads the log.
+    """
+    if purge_movement(store, now=datetime.now(UTC),
+                      retention_days=settings.MOVEMENT_RETENTION_DAYS):
+        bus.replay()
+
+
+async def _purge_periodically(store: EventStore, bus: Bus, stop: asyncio.Event) -> None:
+    """Apply retention at every interval until told to stop."""
+    while True:
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), settings.PURGE_INTERVAL_MINUTES * 60)
+            return
+        try:
+            await asyncio.to_thread(_apply_retention, store, bus)
+        except Exception:
+            _log.exception("movement purge failed")
 
 
 def _engine(url: str) -> Engine:

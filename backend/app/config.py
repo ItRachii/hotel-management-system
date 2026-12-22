@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     HOTEL_USERS: list[HotelUser] = []  # JSON list in the environment
     TURNAROUND_MINUTES: int = 45
     MOVEMENT_RETENTION_DAYS: int = 7
+    # How often a running server applies the retention period.
+    PURGE_INTERVAL_MINUTES: int = Field(60, gt=0)
     MIN_CAMERA_CONFIDENCE: float = 0.5
 
 

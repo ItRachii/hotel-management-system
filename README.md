@@ -10,8 +10,9 @@ video is processed and no face masking runs yet.
 
 The privacy position it is designed towards: no cameras in guest rooms; faces
 masked before anything is stored; people tracked as a room's party ("Room 302,
-2 guests"), not by name; the movement trail deleted 7 days after checkout; party
-locations shown to the manager only.
+2 guests"), not by name; party locations shown to the manager only. The movement
+trail of a stay checked out more than 7 days ago is deleted when the server
+starts and then every hour (by default) while it runs.
 
 ## Prerequisites
 
@@ -118,10 +119,8 @@ a demo. To see it:
 1. In `backend/.env`, set `TURNAROUND_MINUTES=1`.
 2. Stop the server, reset the database (below) and start the server again.
 3. Run the simulator with `--speed 20`. Cleaning then takes more than a minute,
-   and the day about ten. (At `--speed 60` rooms are ready before they are due.)
-
-Set it back to 45 afterwards: the backend tests read `backend/.env`, and two of
-them fail with any other value.
+   and the day about ten minutes. (At `--speed 60` rooms are ready before they
+   are due.)
 
 ## Run the tests
 

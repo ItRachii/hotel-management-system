@@ -2,7 +2,11 @@ import hashlib
 import re
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
 from app.config import Settings
+from app.config import settings as app_settings
 from simulator import run
 
 EXAMPLE = Path(__file__).resolve().parents[1] / ".env.example"
@@ -51,3 +55,18 @@ def test_env_example_gives_the_simulator_the_front_desk_login(monkeypatch):
     assert f"dev password for {desk.username}: {args.password}" in EXAMPLE.read_text(
         encoding="utf-8")
     assert args.adapter_key == settings.ADAPTER_KEY
+
+
+def test_the_purge_interval_is_hourly_and_must_be_positive():
+    assert Settings(_env_file=None).PURGE_INTERVAL_MINUTES == 60
+    for value in (0, -5):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, PURGE_INTERVAL_MINUTES=value)
+
+
+def test_the_suite_runs_on_default_settings_whatever_the_env_file_says():
+    assert app_settings.TURNAROUND_MINUTES == 45
+    assert app_settings.MIN_CAMERA_CONFIDENCE == 0.5
+    assert app_settings.MOVEMENT_RETENTION_DAYS == 7
+    assert app_settings.PURGE_INTERVAL_MINUTES == 60
+    assert app_settings.ADAPTER_KEY == ""
