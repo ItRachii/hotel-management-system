@@ -5,7 +5,7 @@ from helpers import (T, booking_out, cam, cam_status, checked_in, desk, ev, hk, 
                      play, play_on)
 
 from app.config import settings
-from app.engine import color, countdown_target, markers
+from app.engine import color, countdown_target, markers, new_hotel_state
 
 
 def gone(room="302"):
@@ -69,7 +69,7 @@ def test_away_marker_and_countdown():
     ("photo.passed", "cleaned"),
 ])
 def test_housekeeping_event_sets_cleaning_on_a_departed_room(event_type, cleaning):
-    s, fx = play(*gone())
+    s, _ = play(*gone(), hk("cleaning.started", "302"))
     s, fx = play_on(s, hk(event_type, "302"))
     assert s.rooms["302"].cleaning == cleaning and fx == []
 
@@ -89,7 +89,8 @@ def test_housekeeping_event_ignored_without_a_departure(start, event_type):
 
 
 def test_photo_from_before_the_guest_returned_does_not_count():
-    s, _ = play(*gone(), hk("photo.passed", "302"), lock("guest_opened", "302"))
+    s, _ = play(*gone(), hk("cleaning.started", "302"), hk("photo.passed", "302"),
+                lock("guest_opened", "302"))
     assert s.rooms["302"].cleaning == "dirty"
     s, _ = play_on(s, booking_out("302"))
     assert color(s.rooms["302"]) == "yellow"
@@ -100,7 +101,7 @@ def test_photo_from_before_the_guest_returned_does_not_count():
     cam("entered_room", "302", people=1),
 ], ids=["still_staying", "entered_room"])
 def test_other_ways_back_also_dirty_a_cleaned_room(back):
-    s, _ = play(*gone(), hk("photo.passed", "302"))
+    s, _ = play(*gone(), hk("cleaning.started", "302"), hk("photo.passed", "302"))
     s, fx = play_on(s, back)
     assert s.rooms["302"].cleaning == "dirty"
     assert [f.kind for f in fx] == ["withdraw_cleaning"]
@@ -113,7 +114,7 @@ def test_checkout_leaves_cleaning_unchanged():
 
 def test_green_room_is_cleared_and_the_change_recorded():
     passed = hk("photo.passed", "302")
-    s, _ = play(*gone(), booking_out("302"), passed)
+    s, _ = play(*gone(), booking_out("302"), hk("cleaning.started", "302"), passed)
     room = s.rooms["302"]
     assert (room.cleaning, room.booking, room.departure) == ("ready", "vacant", "none")
     assert (room.booking_id, room.party_id, room.party_size) == (None, None, 0)
@@ -162,3 +163,29 @@ def test_countdown_uses_the_current_setting_and_only_while_yellow(monkeypatch):
     assert countdown_target(s.rooms["302"]) == T(8) + timedelta(minutes=30)
     s, _ = play_on(s, lock("offline", "302"))
     assert countdown_target(s.rooms["302"]) is None
+
+
+def test_released_room_equals_a_new_one():
+    s, _ = play(*gone(), booking_out("302"), hk("cleaning.started", "302"),
+                hk("photo.passed", "302"))
+    assert s.rooms["302"] == new_hotel_state().rooms["302"]
+
+
+@pytest.mark.parametrize("event_type", ["cleaning.finished", "photo.failed", "photo.passed"])
+def test_cleaning_result_without_a_start_is_ignored(event_type):
+    start = gone()
+    before, _ = play(*start)
+    after, _ = play(*start)
+    after, fx = play_on(after, hk(event_type, "302"))
+    assert after == before and fx == []
+
+
+def test_photo_from_an_earlier_cycle_does_not_count():
+    s, _ = play(*gone(), hk("cleaning.started", "302"), lock("guest_opened", "302"))
+    assert color(s.rooms["302"]) == "blue" and s.rooms["302"].cleaning == "dirty"
+    s, _ = play_on(s, cam("left_room", "302", people=2, with_luggage=True),
+                   cam("left_building", "302", with_luggage=True), booking_out("302"),
+                   hk("photo.passed", "302"))
+    assert color(s.rooms["302"]) == "yellow"
+    s, _ = play_on(s, hk("cleaning.started", "302"), hk("photo.passed", "302"))
+    assert color(s.rooms["302"]) == "green"

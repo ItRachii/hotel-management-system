@@ -131,6 +131,9 @@ def _release_if_done(room: RoomState) -> None:
     room.booking_id = None
     room.party_id = None
     room.party_size = 0
+    room.people_in_room = 0
+    room.luggage_out = False
+    room.checkout_confirmed = False
     room.departure = "none"
     room.departed_at = None
     room.party_location = None
@@ -277,12 +280,18 @@ def _still_staying(room: RoomState, event: Event) -> list[EffectKind]:
     return _reset_departure(room)
 
 
-def _cleaning(status: Literal["cleaning", "cleaned"]) -> _Handler:
-    """Record the cleaner's progress, but only where there is a room to clean."""
+def _cleaning_started(room: RoomState, event: Event) -> list[EffectKind]:
+    # Stay-over cleaning, with the guest not departed, is not handled yet.
+    occupied = room.booking == "checked_in" and room.departure != "departed"
+    if room.cleaning != "ready" and not occupied:
+        room.cleaning = "cleaning"
+    return []
+
+
+def _cleaning_result(status: Literal["cleaning", "cleaned"]) -> _Handler:
+    """A finish or photo verdict, which counts only for a cleaning now under way."""
     def handler(room: RoomState, event: Event) -> list[EffectKind]:
-        # Stay-over cleaning, with the guest not departed, is not handled yet.
-        occupied = room.booking == "checked_in" and room.departure != "departed"
-        if room.cleaning != "ready" and not occupied:
+        if room.cleaning == "cleaning":
             room.cleaning = status
         return []
     return handler
@@ -309,9 +318,9 @@ _HANDLERS: dict[str, _Handler] = {
     "lock.guest_opened": _guest_opened,
     "lock.offline": _lock_status(False),
     "lock.online": _lock_status(True),
-    "cleaning.started": _cleaning("cleaning"),
-    "cleaning.finished": _cleaning("cleaning"),
-    "photo.failed": _cleaning("cleaning"),
-    "photo.passed": _cleaning("cleaned"),
+    "cleaning.started": _cleaning_started,
+    "cleaning.finished": _cleaning_result("cleaning"),
+    "photo.failed": _cleaning_result("cleaning"),
+    "photo.passed": _cleaning_result("cleaned"),
     "desk.still_staying": _still_staying,
 }
