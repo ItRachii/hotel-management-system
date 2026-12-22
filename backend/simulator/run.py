@@ -40,6 +40,11 @@ _CLEANER_ARRIVES_MINUTES = (2, 8)
 _CONFIRM_AFTER = timedelta(minutes=5)
 _DESK_AFTER = timedelta(minutes=2)
 _FAILED = "unexpected failures"
+# Beside the backend's own settings, wherever the command is run from.
+ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+_CREDENTIALS = (("username", "SIM_USERNAME"),
+                ("password", "SIM_PASSWORD"),
+                ("adapter_key", "ADAPTER_KEY"))
 
 
 class LostConnection(Exception):
@@ -48,11 +53,6 @@ class LostConnection(Exception):
 
 class _LoginRefused(Exception):
     """The token was refused and so was logging in again."""
-# Beside the backend's own settings, wherever the command is run from.
-ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
-_CREDENTIALS = (("username", "SIM_USERNAME"),
-                ("password", "SIM_PASSWORD"),
-                ("adapter_key", "ADAPTER_KEY"))
 
 
 class _Day:

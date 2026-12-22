@@ -4,6 +4,7 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from scenarios import early_departure
 
@@ -34,6 +35,11 @@ def camera_events(client):
 def colours_and_markers(client):
     rooms = client.get("/api/board", headers=login("manager")).json()["rooms"]
     return [(r["room"], r["color"], r["markers"], r["booking_status"]) for r in rooms]
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+def test_the_api_does_not_describe_itself(client, path):
+    assert client.get(path).status_code == 404
 
 
 def test_a_stay_that_ages_out_while_running_is_purged_without_a_restart(

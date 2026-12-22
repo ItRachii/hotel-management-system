@@ -50,7 +50,9 @@ def create_app(database_url: str | None = None) -> FastAPI:
             await app.state.purge_task
             engine.dispose()
 
-    app = FastAPI(title="Hotel room turnover", lifespan=lifespan)
+    # No schema or docs pages: they would describe the API to anyone who asks.
+    app = FastAPI(title="Hotel room turnover", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
     app.state.bus = bus
     app.state.bookings = bookings

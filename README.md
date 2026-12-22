@@ -14,11 +14,19 @@ masked before anything is stored; people tracked as a room's party ("Room 302,
 trail of a stay checked out more than 7 days ago is deleted when the server
 starts and then every hour (by default) while it runs.
 
+That deletion does not remove everything. These are kept:
+
+- door-lock records, which carry the stay's reference;
+- the bookings table;
+- camera sightings of a stay that was never checked out;
+- an anonymous departure summary per stay, which can often be matched back to a
+  checkout by room type, weekday and party size.
+
 ## Prerequisites
 
-- Python 3.12 or later.
-- Node.js 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or
-  26 or later.
+Tested with Python 3.14 and Node.js 24. The declared minimums are lower, and
+untested: Python 3.12; Node.js 22.22.2 in the 22 line, 24.15.0 in the 24 line,
+or 26.
 
 All commands are for PowerShell and are run from the repository root.
 
@@ -26,17 +34,8 @@ All commands are for PowerShell and are run from the repository root.
 
 ```powershell
 python -m venv backend/.venv
-```
-
-```powershell
 backend/.venv/Scripts/python -m pip install -e "backend[dev]"
-```
-
-```powershell
 npm --prefix frontend install
-```
-
-```powershell
 Copy-Item backend/.env.example backend/.env
 ```
 
@@ -126,13 +125,7 @@ a demo. To see it:
 
 ```powershell
 backend/.venv/Scripts/python -m pytest backend/tests -q -W error
-```
-
-```powershell
 npm --prefix frontend test -- --run
-```
-
-```powershell
 npm --prefix frontend run build
 ```
 

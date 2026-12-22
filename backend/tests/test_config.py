@@ -13,6 +13,13 @@ from simulator import run
 EXAMPLE = Path(__file__).resolve().parents[1] / ".env.example"
 
 
+@pytest.fixture(autouse=True)
+def no_environment(monkeypatch):
+    """What the developer has exported must not decide what these tests see."""
+    for name in (*Settings.model_fields, "SIM_USERNAME", "SIM_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_env_example_loads_and_dev_passwords_match_their_hashes():
     settings = Settings(_env_file=EXAMPLE)
     passwords = dict(re.findall(r"^# +dev password for (\S+): (\S+)$",
@@ -29,9 +36,7 @@ def test_env_example_loads_and_dev_passwords_match_their_hashes():
         assert digest.hex() == expected
 
 
-def test_defaults(monkeypatch):
-    for name in Settings.model_fields:
-        monkeypatch.delenv(name, raising=False)
+def test_defaults():
     settings = Settings(_env_file=None)
     assert settings.DATABASE_URL == "sqlite:///./hotel.db"
     assert settings.TURNAROUND_MINUTES == 45
@@ -46,9 +51,7 @@ def test_the_env_file_is_found_from_any_directory():
     assert Settings.model_config["env_file"] == EXAMPLE.with_name(".env")
 
 
-def test_env_example_gives_the_simulator_the_front_desk_login(monkeypatch):
-    for name in ("SIM_USERNAME", "SIM_PASSWORD", "ADAPTER_KEY"):
-        monkeypatch.delenv(name, raising=False)
+def test_env_example_gives_the_simulator_the_front_desk_login():
     args = run._parse(["--env-file", str(EXAMPLE)])
     settings = Settings(_env_file=EXAMPLE)  # the extra keys must not upset it
     [desk] = [u for u in settings.HOTEL_USERS if u.role == "front_desk"]

@@ -274,3 +274,65 @@ test('unknown values from the server do not break the page', async () => {
   fireEvent.keyDown(document, { key: 'Escape' })
   expect(screen.queryByRole('dialog')).toBeNull()
 })
+
+// A manager's board: an occupied room with its party, and its timeline.
+function managersBoard() {
+  withRoom(view({ room: '302', color: 'blue', booking_status: 'checked_in',
+    party: { size: 2, location: 'in_hotel' } }))
+  server.timeline = [{ time: '2026-12-22T08:00:00+00:00', type: 'booking.checked_in',
+    summary: 'Guests checked in', from_color: null, to_color: null }]
+}
+
+function expectNothingOfTheManagers() {
+  expect(screen.queryByText(/guests in house/i)).toBeNull()
+  expect(screen.queryByText(/2 guests|in the hotel/i)).toBeNull()
+  expect(screen.queryByText('Guests checked in')).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
+}
+
+test('nothing of a manager is left for the front desk who signs in on the same tab', async () => {
+  managersBoard()
+  const { user, panel } = await open('manager')
+  await within(panel).findByText('Guests checked in')
+  expect(screen.getByRole('region', { name: 'Guests in house' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Sign out' }))
+  server.loginRole = 'front_desk'
+  server.rooms = twentyRooms()
+  await signIn('pw-for-test')
+  await screen.findByRole('button', { name: /room 302/i })
+  await settle()
+  expectNothingOfTheManagers()
+})
+
+// Signing out goes by way of the login form; only a late answer to an earlier
+// sign-in swaps one session straight for another.
+test('a session that replaces another starts a board of its own', async () => {
+  managersBoard()
+  const answers: ((response: Response) => void)[] = []
+  const backend = fetch
+  vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => path === '/api/login'
+    ? new Promise<Response>((resolve) => answers.push(resolve))
+    : backend(path, init)))
+  const user = userEvent.setup()
+  render(<App />)
+  await user.type(screen.getByLabelText('Username'), 'someone')
+  await user.type(screen.getByLabelText('Password'), 'pw-for-test')
+  const form = screen.getByRole('button', { name: 'Sign in' }).closest('form')!
+  fireEvent.submit(form)
+  fireEvent.submit(form)
+
+  await act(async () => answers[0](Response.json({ token: 'manager-token', role: 'manager' })))
+  await user.click(await screen.findByRole('button', { name: /room 302/i }))
+  await screen.findByText('Guests checked in')
+  const managers = FakeSocket.latest
+  act(() => managers.open())
+  await settle()
+
+  server.rooms = twentyRooms()
+  await act(async () => answers[1](Response.json({ token: 'desk-token', role: 'front_desk' })))
+  await settle()
+  expectNothingOfTheManagers()
+  expect(managers.readyState).toBe(FakeSocket.CLOSED)
+  act(() => FakeSocket.latest.connect())
+  expect(FakeSocket.latest.sent).toEqual([JSON.stringify({ type: 'auth', token: 'desk-token' })])
+})

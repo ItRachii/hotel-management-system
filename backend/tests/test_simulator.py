@@ -217,7 +217,8 @@ def test_full_simulated_day_returns_departed_rooms_to_green(client):
     assert counts["unexpected failures"] == 0
     assert counts["check-ins"] == 20
     assert counts["desk check-outs"] == len(rooms_of(checkout_at_desk))
-    assert counts["confirmed departures"] >= len(rooms_of(early_departure))
+    # Only an early departure ever waits for the desk to confirm it.
+    assert counts["confirmed departures"] == len(rooms_of(early_departure))
     assert counts["rooms made ready"] == len(departed)
     assert lines[-1].startswith("summary:")
 
