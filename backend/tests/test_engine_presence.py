@@ -140,8 +140,7 @@ def test_reservation_does_not_disturb_the_current_guest():
 def test_later_sighting_does_not_turn_a_departed_room_back_to_likely():
     s, _ = play(*checked_in("302", 2), cam("left_room", "302", people=2, with_luggage=True),
                 cam("left_building", "302"))
-    s, fx = play_on(s, cam("entered_room", "302", people=1),
-                    cam("left_room", "302", people=1, with_luggage=False))
+    s, fx = play_on(s, cam("left_room", "302", people=1, with_luggage=False))
     assert s.rooms["302"].departure == "departed" and color(s.rooms["302"]) == "yellow"
     assert fx == []
 
@@ -150,3 +149,46 @@ def test_next_guest_does_not_inherit_the_previous_departure_time():
     s, _ = play(*checked_in("302", 2), booking_out("302"))
     s, _ = play_on(s, *checked_in("302", 1))
     assert s.rooms["302"].departed_at is None and color(s.rooms["302"]) == "blue"
+
+
+def test_vehicle_leaving_after_departure_changes_nothing():
+    s, _ = play(*checked_in("302", 2), cam("left_room", "302", people=2, with_luggage=True),
+                cam("left_building", "302"))
+    departed_at = s.rooms["302"].departed_at
+    s, fx = play_on(s, cam("vehicle_left", "302"), cam("left_building", "302"))
+    assert s.rooms["302"].party_location == "departed" and fx == []
+    assert s.rooms["302"].departed_at == departed_at
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["likely", "departed"])
+def test_guest_seen_re_entering_cancels_an_unconfirmed_departure(gone):
+    s, _ = play(*checked_in("302", 2), cam("left_room", "302", people=2, with_luggage=True))
+    if gone:
+        s, _ = play_on(s, cam("left_building", "302"))
+    s, fx = play_on(s, cam("entered_room", "302", people=1))
+    room = s.rooms["302"]
+    assert (room.departure, room.departed_at, room.luggage_out) == ("none", None, False)
+    assert (room.party_location, room.people_in_room) == ("in_room", 1)
+    assert color(room) == "blue" and kinds(fx) == ["withdraw_cleaning"]
+    # The other guest leaving the building must not release the room again.
+    s, fx = play_on(s, cam("left_building", "302"))
+    assert color(s.rooms["302"]) == "blue" and fx == []
+
+
+def test_entry_after_a_confirmed_checkout_is_ignored():
+    s, _ = play(*checked_in("302", 2), booking_out("302"))
+    s, fx = play_on(s, cam("entered_room", "302", people=1))
+    assert s.rooms["302"].departure == "departed" and s.rooms["302"].people_in_room == 2
+    assert fx == []
+
+
+def test_still_staying_withdraws_only_what_a_departure_raised():
+    s, fx = play(*checked_in("302", 2),
+                 ev("stay-1", source="desk", type="desk.still_staying"))
+    assert fx == []
+    s, fx = play_on(s, cam("left_room", "302", people=2, with_luggage=True),
+                    ev("stay-2", source="desk", type="desk.still_staying"))
+    assert kinds(fx) == ["heads_up", "withdraw_cleaning"]
+    s, _ = play_on(s, booking_out("302"))
+    s, fx = play_on(s, ev("stay-3", source="desk", type="desk.still_staying"))
+    assert s.rooms["302"].departure == "departed" and fx == []

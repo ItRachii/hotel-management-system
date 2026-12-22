@@ -141,11 +141,14 @@ def _checked_out(room: RoomState, event: Event) -> list[EffectKind]:
 @_camera
 def _entered_room(room: RoomState, event: Event) -> list[EffectKind]:
     people = event.payload.get("people")
-    if not _is_count(people, 0):
+    # At least one: an empty sighting must not cancel a departure.
+    if not _is_count(people, 1) or room.checkout_confirmed:
         return []
+    # A guest is back inside, so no cleaner may be sent in.
+    effects = [] if room.departure == "none" else _reset_departure(room)
     room.people_in_room = min(room.party_size, room.people_in_room + people)
     room.party_location = "in_room"
-    return []
+    return effects
 
 
 @_camera
@@ -177,7 +180,9 @@ def _zone_seen(room: RoomState, event: Event) -> list[EffectKind]:
 @_camera
 def _left_building(room: RoomState, event: Event) -> list[EffectKind]:
     """Also handles the party's vehicle leaving."""
-    if room.departure != "likely":
+    if room.departure == "departed":
+        return []
+    if room.departure == "none":
         room.party_location = "out_of_building"
         return []
     room.departure = "departed"
@@ -192,18 +197,20 @@ def _returned_building(room: RoomState, event: Event) -> list[EffectKind]:
     return []
 
 
-def _reset_departure(room: RoomState) -> None:
+def _reset_departure(room: RoomState) -> list[EffectKind]:
+    """Put the guest back in the room; withdraw whatever a departure raised."""
+    effects: list[EffectKind] = [] if room.departure == "none" else ["withdraw_cleaning"]
     room.departure = "none"
     room.luggage_out = False
     room.departed_at = None
     room.party_location = "in_room"
+    return effects
 
 
 def _guest_opened(room: RoomState, event: Event) -> list[EffectKind]:
     if room.booking != "checked_in" or room.checkout_confirmed:
         return []
-    effects: list[EffectKind] = [] if room.departure == "none" else ["withdraw_cleaning"]
-    _reset_departure(room)
+    effects = _reset_departure(room)
     room.people_in_room = max(room.people_in_room, 1)
     return effects
 
@@ -211,8 +218,7 @@ def _guest_opened(room: RoomState, event: Event) -> list[EffectKind]:
 def _still_staying(room: RoomState, event: Event) -> list[EffectKind]:
     if room.booking != "checked_in" or room.checkout_confirmed:
         return []
-    _reset_departure(room)
-    return ["withdraw_cleaning"]
+    return _reset_departure(room)
 
 
 _HANDLERS: dict[str, _Handler] = {
