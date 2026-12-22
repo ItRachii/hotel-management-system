@@ -106,15 +106,65 @@ def test_movement_is_deleted_even_if_the_stay_cannot_be_summarised(store):
     assert store.departure_summaries() == []
 
 
-def test_summary_and_deletion_happen_together(store, engine):
+def test_summary_deletion_and_marker_happen_together(store, engine):
     load(store, stay())
     with engine.begin() as connection:
         connection.execute(text(
-            "CREATE TRIGGER keep BEFORE DELETE ON events "
+            "CREATE TRIGGER keep BEFORE UPDATE ON events "
             "BEGIN SELECT RAISE(ABORT, 'no'); END"))
     with pytest.raises(IntegrityError):
         purge_movement(store, now=NOW, retention_days=7)
     assert store.departure_summaries() == [] and len(camera_types(store)) == 3
+    assert store.all()[-1].payload == {"via": "desk"}
+
+
+def two_day_stay(*sightings):
+    """A pair due out at 11:00 on the 10th and checked out at the desk at 09:00."""
+    events = checked_in("302", 2, at=T(8, day=9))
+    for e in events:
+        e.payload["expected_checkout"] = T(11, day=10).isoformat()
+    return [*events, *sightings, booking_out("302", at=T(9, day=10))]
+
+
+def trip(hour, day, *, luggage):
+    """Out of the room and then out of the building."""
+    at = T(hour, day=day)
+    return [cam("left_room", "302", at=at, people=2, with_luggage=luggage),
+            cam("left_building", "302", at=at, with_luggage=luggage)]
+
+
+def offsets(store, events):
+    load(store, events)
+    purge_movement(store, now=NOW, retention_days=7)
+    [row] = store.departure_summaries()
+    return row.likely_offset_min, row.departed_offset_min
+
+
+@pytest.mark.parametrize("back", [
+    lock("guest_opened", "302"), cam("entered_room", "302", people=2),
+], ids=["card", "camera"])
+@pytest.mark.parametrize("luggage", [False, True], ids=["dinner", "loaded_the_car"])
+def test_offsets_describe_the_final_departure(store, back, luggage):
+    events = two_day_stay(*trip(19, 9, luggage=luggage), back, *trip(7, 10, luggage=True))
+    assert offsets(store, events) == (-240, -240)
+
+
+def test_a_doubtful_sighting_is_not_a_return(store):
+    events = two_day_stay(
+        *trip(7, 10, luggage=True),
+        cam("entered_room", "302", at=T(8, day=10), confidence=0.4, people=2))
+    assert offsets(store, events) == (-240, -240)
+
+
+def test_no_departure_offsets_without_luggage(store):
+    events = two_day_stay(*trip(19, 9, luggage=False), *trip(7, 10, luggage=False))
+    assert offsets(store, events) == (None, None)
+
+
+def test_a_departure_before_the_guest_came_back_is_not_kept(store):
+    events = two_day_stay(*trip(19, 9, luggage=True), lock("guest_opened", "302"),
+                          *trip(7, 10, luggage=False))
+    assert offsets(store, events) == (None, None)
 
 
 def before_checkout(room, *between, after=()):

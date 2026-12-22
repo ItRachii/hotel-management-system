@@ -14,6 +14,9 @@ from app.events import Event
 
 EffectKind = Literal["heads_up", "release_cleaning", "withdraw_cleaning", "prompt_confirm"]
 
+# Checkout payload key that app.retention writes and _checked_out reads.
+CLEANING_BEFORE_CHECKOUT = "cleaning_before_checkout"
+
 
 @dataclass
 class RoomState:
@@ -183,7 +186,7 @@ def _checked_out(room: RoomState, event: Event) -> list[EffectKind]:
     effects: list[EffectKind] = [] if room.departure == "departed" else ["release_cleaning"]
     # Written by app.retention: a cleaning that counted only because of camera
     # events it has since deleted.
-    cleaning = event.payload.get("cleaning_before_checkout")
+    cleaning = event.payload.get(CLEANING_BEFORE_CHECKOUT)
     if cleaning in ("cleaning", "cleaned"):
         room.cleaning = cleaning
     room.booking = "checked_out"
