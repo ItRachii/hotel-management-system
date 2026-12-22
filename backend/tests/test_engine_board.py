@@ -189,3 +189,15 @@ def test_photo_from_an_earlier_cycle_does_not_count():
     assert color(s.rooms["302"]) == "yellow"
     s, _ = play_on(s, hk("cleaning.started", "302"), hk("photo.passed", "302"))
     assert color(s.rooms["302"]) == "green"
+
+
+@pytest.mark.parametrize("start, checkout", [
+    ([], ev("out", source="booking", type="booking.checked_out")),
+    ([], booking_out("302")),
+    ([*checked_in("302", 2), booking_out("302")], booking_out("302")),
+], ids=["vacant_no_booking_id", "vacant", "already_checked_out"])
+def test_checkout_of_a_room_not_checked_in_is_ignored(start, checkout):
+    before, _ = play(*start)
+    after, _ = play(*start)
+    after, fx = play_on(after, checkout)
+    assert after == before and fx == []
