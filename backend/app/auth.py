@@ -66,7 +66,11 @@ def _secret() -> str:
 
 def _verify(password: str, stored: str) -> bool:
     """Check against scrypt$<n>$<r>$<p>$<salt_hex>$<hash_hex> (see .env.example)."""
-    _, n, r, p, salt, expected = stored.split("$")
-    digest = hashlib.scrypt(password.encode("utf-8", "surrogatepass"),
-                            salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p), dklen=32)
-    return hmac.compare_digest(digest, bytes.fromhex(expected))
+    try:
+        _, n, r, p, salt, expected = stored.split("$")
+        digest = hashlib.scrypt(password.encode("utf-8", "surrogatepass"),
+                                salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p),
+                                dklen=32)
+        return hmac.compare_digest(digest, bytes.fromhex(expected))
+    except (ValueError, OverflowError, MemoryError):
+        return False  # settings are checked at startup; never a 500 if one slips by

@@ -1,9 +1,11 @@
 """The event every source posts to the backend."""
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, field_validator
+from pydantic import (
+    AwareDatetime, BaseModel, Field, StringConstraints, field_validator,
+)
 
 from app import hotel
 
@@ -18,16 +20,21 @@ EVENT_TYPES: frozenset[str] = frozenset({
     "desk.still_staying",
 })
 
+# Short and printable, so that an id can always be stored and written back. Long
+# enough for the simulator's, which carry an ISO time.
+ID_PATTERN = r"^[A-Za-z0-9._:+-]{1,128}$"
+Id = Annotated[str, StringConstraints(pattern=ID_PATTERN)]
+
 
 class Event(BaseModel):
-    id: str = Field(min_length=1)
+    id: Id
     time: AwareDatetime
     source: Literal["booking", "lock", "camera", "housekeeping", "desk", "system"]
     type: str
-    room: str | None = None
-    zone: str | None = None
-    booking_id: str | None = None
-    party_id: str | None = None
+    room: Id | None = None
+    zone: Id | None = None
+    booking_id: Id | None = None
+    party_id: Id | None = None
     confidence: float = Field(default=1.0, ge=0, le=1)
     payload: dict = Field(default_factory=dict)
 
@@ -44,19 +51,19 @@ class Event(BaseModel):
     @classmethod
     def _known_type(cls, value: str) -> str:
         if value not in EVENT_TYPES:
-            raise ValueError(f"unknown event type: {value}")
+            raise ValueError("unknown event type")
         return value
 
     @field_validator("room")
     @classmethod
     def _known_room(cls, value: str | None) -> str | None:
         if value is not None and value not in hotel.ROOMS:
-            raise ValueError(f"unknown room: {value}")
+            raise ValueError("unknown room")
         return value
 
     @field_validator("zone")
     @classmethod
     def _known_zone(cls, value: str | None) -> str | None:
         if value is not None and value not in hotel.ZONES:
-            raise ValueError(f"unknown zone: {value}")
+            raise ValueError("unknown zone")
         return value

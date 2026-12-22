@@ -1,11 +1,12 @@
 import hashlib
+import json
 import re
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings
+from app.config import HotelUser, Settings
 from app.config import settings as app_settings
 from simulator import run
 
@@ -62,6 +63,48 @@ def test_the_purge_interval_is_hourly_and_must_be_positive():
     for value in (0, -5):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, PURGE_INTERVAL_MINUTES=value)
+
+
+@pytest.mark.parametrize("name, allowed, refused", [
+    ("MOVEMENT_RETENTION_DAYS", [0, 3650], [-1, 3651]),
+    ("TURNAROUND_MINUTES", [1, 1440], [0, -1, 1441]),
+    ("MIN_CAMERA_CONFIDENCE", [0, 1], [-0.01, 1.01, float("nan")]),
+    ("PURGE_INTERVAL_MINUTES", [1, 10080], [0, 10081]),
+])
+def test_settings_are_bounded(name, allowed, refused):
+    for value in allowed:
+        assert getattr(Settings(_env_file=None, **{name: value}), name) == value
+    for value in refused:
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, **{name: value})
+
+
+GOOD_SALT, GOOD_HASH = "00" * 16, "ab" * 32
+
+
+@pytest.mark.parametrize("stored", [
+    "plain-text-password",
+    f"scrypt$16384$8$1${GOOD_SALT}",
+    f"bcrypt$16384$8$1${GOOD_SALT}${GOOD_HASH}",
+    f"scrypt$many$8$1${GOOD_SALT}${GOOD_HASH}",
+    f"scrypt$1000$8$1${GOOD_SALT}${GOOD_HASH}",      # n is not a power of two
+    f"scrypt$1048576$8$1${GOOD_SALT}${GOOD_HASH}",   # more memory than hashlib allows
+    f"scrypt$16384$0$1${GOOD_SALT}${GOOD_HASH}",
+    f"scrypt$16384$8$1$zz${GOOD_HASH}",
+    f"scrypt$16384$8$1${GOOD_SALT}$abc",
+    f"scrypt$16384$8$1${GOOD_SALT}${GOOD_HASH[:-2]}",
+])
+def test_a_malformed_password_hash_stops_startup_without_showing_it(monkeypatch, stored):
+    users = [{"username": "u", "role": "manager", "password_scrypt": stored}]
+    monkeypatch.setenv("HOTEL_USERS", json.dumps(users))
+    with pytest.raises(ValidationError) as refused:
+        Settings(_env_file=None)
+    message = str(refused.value)
+    assert "password_scrypt" in message and "scrypt$<n>$<r>$<p>$<salt_hex>$<hash_hex>" in message
+    assert stored not in message
+    with pytest.raises(ValidationError) as refused:
+        HotelUser(username="u", role="manager", password_scrypt=stored)
+    assert stored not in str(refused.value)
 
 
 def test_the_suite_runs_on_default_settings_whatever_the_env_file_says():

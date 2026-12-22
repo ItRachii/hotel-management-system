@@ -1,3 +1,4 @@
+import json
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -12,7 +13,7 @@ from api_helpers import (
     username, valid_event,
 )
 from app import api, auth
-from app.config import settings
+from app.config import HotelUser, settings
 from app.engine import CLEANING_BEFORE_CHECKOUT
 from app.events import EVENT_TYPES, Event
 from app.main import create_app
@@ -290,6 +291,100 @@ def test_front_desk_board_never_says_where_a_party_is(client):
         "302": ["away", "locks_only"], "303": ["likely_leaving", "locks_only"]}
     assert markers_by_room("front_desk") == {
         "302": ["locks_only"], "303": ["locks_only"]}
+
+
+# --- input that must never reach the database ---
+
+def send(client, path, body, headers):
+    """Post the body with every non-ASCII character escaped, lone surrogates too."""
+    return client.post(path, content=json.dumps(body),
+                       headers={**headers, "Content-Type": "application/json"})
+
+
+def assert_refused(client, response):
+    assert response.status_code == 422, response.text
+    assert client.app.state.store.all() == []
+
+
+ADAPTER = {"X-Adapter-Key": ADAPTER_KEY}
+BAD_TEXT = ["\ud800", "a b", "a\n", "", "x" * 129]
+
+
+@pytest.mark.parametrize("field", ["id", "room", "zone", "booking_id", "party_id", "type"])
+@pytest.mark.parametrize("value", BAD_TEXT, ids=["surrogate", "space", "newline", "empty", "long"])
+def test_bad_event_ids_are_refused(client, field, value):
+    body = raw(**{field: value})
+    assert_refused(client, send(client, "/api/events", body, ADAPTER))
+
+
+@pytest.mark.parametrize("value", BAD_TEXT, ids=["surrogate", "space", "newline", "empty", "long"])
+def test_a_bad_staff_id_is_refused(client, value):
+    body = raw(type="lock.staff_opened", payload={"staff_id": value})
+    assert_refused(client, send(client, "/api/events", body, ADAPTER))
+
+
+@pytest.mark.parametrize("value", BAD_TEXT, ids=["surrogate", "space", "newline", "empty", "long"])
+def test_a_bad_room_on_a_booking_is_refused(client, value):
+    body = {**booking_body("302", 2), "room": value}
+    assert_refused(client, send(client, "/api/bookings", body, login("manager")))
+
+
+def test_the_ids_the_sources_use_are_accepted(client):
+    for event_id in ("0123456789abcdef0123456789abcdef", "550e8400-e29b-41d4-a716-446655440000",
+                     "a1b2c3d4-" + "f" * 32 + "-2026-12-22T08:00:00+00:00-12-lost",
+                     "cam-floor-4", "a1b2c3d4-outage-lock.offline-2026-12-22T08:00:00+00:00-0"):
+        response = post_event(client, raw(id=event_id, party_id=event_id, booking_id=event_id))
+        assert response.json() == {"stored": True}, response.text
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e400"])
+def test_a_payload_number_that_is_not_finite_is_refused(client, number):
+    body = json.dumps(raw(payload={"readings": [{"value": 0}]})).replace(
+        '"value": 0', f'"value": {number}')
+    response = client.post("/api/events", content=body, headers={
+        **ADAPTER, "Content-Type": "application/json"})
+    assert_refused(client, response)
+
+
+def nested(levels):
+    """A payload of this many containers, one inside another."""
+    value = 1
+    for level in range(levels - 1):
+        value = [value] if level % 2 else {"k": value}
+    return {"k": value}
+
+
+def test_a_payload_may_nest_five_deep_and_no_deeper(client):
+    assert_refused(client, post_event(client, raw(payload=nested(6))))
+    assert post_event(client, raw(payload=nested(5))).json() == {"stored": True}
+
+
+def test_a_payload_may_be_four_kilobytes_and_no_more(client):
+    # '{"k":"..."}' is eight bytes besides the text.
+    assert_refused(client, post_event(client, raw(payload={"k": "x" * 4089})))
+    assert post_event(client, raw(payload={"k": "x" * 4088})).json() == {"stored": True}
+
+
+def test_refusals_do_not_repeat_the_value_that_was_refused(client):
+    for fields in ({"type": "lock.sent-value"}, {"room": "sent-value"}, {"zone": "sent-value"}):
+        response = post_event(client, raw(**fields))
+        assert response.status_code == 422 and "sent-value" not in response.text
+    for action in ("check-in", "check-out"):
+        response = client.post(f"/api/bookings/sent-value/{action}", headers=login("manager"))
+        assert response.status_code == 409 and "sent-value" not in response.text
+    body = {**booking_body("302", 2), "room": "sent-value"}
+    response = client.post("/api/bookings", json=body, headers=login("manager"))
+    assert response.status_code == 409 and "sent-value" not in response.text
+
+
+def test_a_stored_hash_that_cannot_be_decoded_is_a_failed_login(client, monkeypatch):
+    for stored in ("rubbish", "scrypt$3$8$1$00$00", "scrypt$1024$8$1$zz$00",
+                   f"scrypt${2**62}$8$1$00$" + "00" * 32):
+        broken = HotelUser.model_construct(
+            username="broken", role="manager", password_scrypt=stored)
+        monkeypatch.setattr(settings, "HOTEL_USERS", [broken])
+        response = client.post("/api/login", json={"username": "broken", "password": "p"})
+        assert response.status_code == 401, stored
 
 
 # --- bookings and the desk ---

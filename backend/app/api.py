@@ -8,6 +8,7 @@ import asyncio
 import hmac
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict
@@ -30,7 +31,7 @@ from app.config import settings
 from app.engine import (
     CLEANING_BEFORE_CHECKOUT, Effect, RoomState, color, countdown_target, markers,
 )
-from app.events import Event
+from app.events import ID_PATTERN, Event, Id
 from app.store import EventStore
 
 _log = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ router = APIRouter()
 
 # Messages a socket may fall behind by before it is dropped.
 QUEUE_LIMIT = 100
+# The most an adapter's payload may hold, in containers and in bytes of JSON.
+_PAYLOAD_DEPTH = 5
+_PAYLOAD_BYTES = 4096
 # How long a new socket has to send its token.
 AUTH_TIMEOUT_SECONDS = 5
 # Markers that say where a party is: like the party itself, for managers only.
@@ -147,6 +151,10 @@ def _is_flag(value: object) -> bool:
     return isinstance(value, bool)
 
 
+def _is_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(ID_PATTERN, value) is not None
+
+
 def _is_camera(value: object) -> bool:
     return isinstance(value, str) and value in hotel.CAMERAS
 
@@ -158,8 +166,30 @@ _REQUIRED_PAYLOAD = {
     "camera.left_building": {"with_luggage": _is_flag},
     "camera.offline": {"camera_id": _is_camera},
     "camera.online": {"camera_id": _is_camera},
-    "lock.staff_opened": {"staff_id": lambda value: isinstance(value, str)},
+    "lock.staff_opened": {"staff_id": _is_id},
 }
+
+
+def _nests_within(value: object, levels: int) -> bool:
+    """Whether the value is at most that many containers deep."""
+    if not isinstance(value, (dict, list)):
+        return True
+    items = value.values() if isinstance(value, dict) else value
+    return levels > 0 and all(_nests_within(item, levels - 1) for item in items)
+
+
+def _check_payload(payload: dict) -> None:
+    """Refuse a payload that is too big to keep or cannot be written as JSON."""
+    # Depth first: it bounds the recursion of what follows.
+    if not _nests_within(payload, _PAYLOAD_DEPTH):
+        raise HTTPException(422, f"payload is nested more than {_PAYLOAD_DEPTH} deep")
+    try:
+        # ASCII, as it is stored, so the length is in bytes.
+        written = json.dumps(payload, allow_nan=False, separators=(",", ":"))
+    except ValueError:
+        raise HTTPException(422, "payload holds a number that is not finite") from None
+    if len(written) > _PAYLOAD_BYTES:
+        raise HTTPException(422, f"payload is over {_PAYLOAD_BYTES} bytes")
 
 
 def _check_adapter_event(event: Event) -> None:
@@ -171,6 +201,7 @@ def _check_adapter_event(event: Event) -> None:
         raise HTTPException(422, "event time is more than 24 hours ahead")
     if CLEANING_BEFORE_CHECKOUT in event.payload:
         raise HTTPException(422, f"payload key {CLEANING_BEFORE_CHECKOUT} is reserved")
+    _check_payload(event.payload)
     for key, valid in _REQUIRED_PAYLOAD.get(event.type, {}).items():
         if key not in event.payload or not valid(event.payload[key]):
             raise HTTPException(422, f"{event.type} needs a valid payload key: {key}")
@@ -196,7 +227,7 @@ class LoginRequest(BaseModel):
 
 
 class BookingRequest(BaseModel):
-    room: str
+    room: Id
     party_size: int = Field(le=1000)  # far above any room; keeps the database safe
     expected_arrival: AwareDatetime
     expected_checkout: AwareDatetime

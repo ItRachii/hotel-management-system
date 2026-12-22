@@ -78,7 +78,7 @@ class BookingService:
         now: datetime | None = None,
     ) -> Booking:
         if room not in hotel.ROOMS:
-            raise BookingError(f"unknown room: {room}")
+            raise BookingError("unknown room")
         if party_size < 1:
             raise BookingError("party_size must be at least 1")
         arrival = _utc(expected_arrival, "expected_arrival")
@@ -108,7 +108,7 @@ class BookingService:
     def check_out(self, booking_id: str, now: datetime, via: str) -> Booking:
         now = _utc(now, "now")
         if via not in _CHECK_OUT_ROUTES:
-            raise BookingError(f"unknown check-out route: {via}")
+            raise BookingError("unknown check-out route")
         booking = self._move(booking_id, "checked_in", "checked_out")
         self._emit("booking.checked_out", booking, now, {"via": via})
         return booking
@@ -118,7 +118,7 @@ class BookingService:
         with self._engine.connect() as connection:
             row = connection.execute(query).mappings().one_or_none()
         if row is None:
-            raise BookingError(f"unknown booking: {booking_id}")
+            raise BookingError("unknown booking")
         return _to_booking(row)
 
     def current_for_room(self, room: str) -> Booking | None:
