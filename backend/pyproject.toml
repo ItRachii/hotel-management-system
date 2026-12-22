@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]"]
-dev = ["pytest", "httpx"]
+dev = ["pytest", "httpx", "httpx2"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]

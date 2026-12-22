@@ -8,6 +8,9 @@ ROOMS: list[str] = [f"{f}{n:02d}" for f in FLOORS for n in _TYPE_BY_NUMBER]
 
 ZONES: list[str] = [f"corridor-{f}" for f in FLOORS] + ["lift", "lobby", "entrance", "parking"]
 
+CAMERAS: list[str] = [f"cam-floor-{f}" for f in FLOORS] + [
+    "cam-lift", "cam-lobby", "cam-entrance", "cam-parking"]
+
 # Only the floor cameras can see room doors.
 _ROOMS_BY_CAMERA = {
     f"cam-floor-{f}": [room for room in ROOMS if room[0] == str(f)] for f in FLOORS

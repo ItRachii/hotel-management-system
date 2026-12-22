@@ -1,8 +1,12 @@
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 
+from api_helpers import ADAPTER_KEY, JWT_SECRET, USERS
 from app.booking import BookingService
+from app.config import settings
+from app.main import create_app
 from app.store import EventStore
 
 
@@ -33,3 +37,18 @@ def svc(engine, published):
     service = BookingService(engine, published.append)
     service.create_tables()
     return service
+
+
+@pytest.fixture
+def api_settings(monkeypatch):
+    """Known users and keys, whatever backend/.env says."""
+    monkeypatch.setattr(settings, "HOTEL_USERS", USERS)
+    monkeypatch.setattr(settings, "ADAPTER_KEY", ADAPTER_KEY)
+    monkeypatch.setattr(settings, "JWT_SECRET", JWT_SECRET)
+
+
+@pytest.fixture
+def client(api_settings):
+    # The context manager runs shutdown, which closes the database.
+    with TestClient(create_app("sqlite://")) as test_client:
+        yield test_client

@@ -17,6 +17,10 @@ from app.events import Event
 
 _metadata = MetaData()
 
+# How a guest can be checked out: at the desk, by the desk confirming a
+# departure the cameras saw, or by phone.
+_CHECK_OUT_ROUTES = ("desk", "desk_confirm", "phone")
+
 _bookings = Table(
     "bookings", _metadata,
     Column("id", String, primary_key=True),
@@ -103,6 +107,8 @@ class BookingService:
 
     def check_out(self, booking_id: str, now: datetime, via: str) -> Booking:
         now = _utc(now, "now")
+        if via not in _CHECK_OUT_ROUTES:
+            raise BookingError(f"unknown check-out route: {via}")
         booking = self._move(booking_id, "checked_in", "checked_out")
         self._emit("booking.checked_out", booking, now, {"via": via})
         return booking

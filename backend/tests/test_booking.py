@@ -116,3 +116,12 @@ def test_invalid_input_is_rejected(svc, published):
     with pytest.raises(BookingError): svc.check_out(b.id, naive, via="desk")
     assert svc.get(b.id).status == "checked_in"
     assert len(published) == 2
+
+
+def test_check_out_refuses_an_unknown_route_out(svc, published):
+    b = svc.create("302", 2, T(14), T(11, day=24)); svc.check_in(b.id, T(14))
+    for via in ("", "camera", "Desk"):
+        with pytest.raises(BookingError): svc.check_out(b.id, T(9, day=24), via=via)
+    assert svc.get(b.id).status == "checked_in" and len(published) == 2
+    svc.check_out(b.id, T(9, day=24), via="phone")
+    assert published[-1].payload == {"via": "phone"}

@@ -2,9 +2,10 @@
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
-from app.engine import Effect, apply, new_hotel_state
+from app.engine import Effect, HotelState, apply, new_hotel_state
 from app.events import Event
 from app.store import EventStore
 
@@ -27,9 +28,22 @@ class Bus:
         Subscribers run before this returns, inside the lock, so they see events
         in order and must not publish.
         """
+        return self._publish(event) or []
+
+    def ingest(self, event: Event) -> bool:
+        """Publish, and say whether the event was new."""
+        return self._publish(event) is not None
+
+    @contextmanager
+    def reading(self) -> Iterator[HotelState]:
+        """The state, held still while it is read; do not publish inside."""
+        with self._lock:
+            yield self.state
+
+    def _publish(self, event: Event) -> list[Effect] | None:
         with self._lock:
             if not self._store.append(event):
-                return []
+                return None
             effects = apply(self.state, event)
             for notify in list(self._subscribers.values()):
                 try:
