@@ -20,7 +20,7 @@ EVENT_TYPES: frozenset[str] = frozenset({
 
 
 class Event(BaseModel):
-    id: str
+    id: str = Field(min_length=1)
     time: AwareDatetime
     source: Literal["booking", "lock", "camera", "housekeeping", "desk", "system"]
     type: str
@@ -34,7 +34,11 @@ class Event(BaseModel):
     @field_validator("time")
     @classmethod
     def _to_utc(cls, value: datetime) -> datetime:
-        return value.astimezone(UTC)
+        try:
+            return value.astimezone(UTC)
+        except OverflowError:
+            # pydantic turns only ValueError into a ValidationError.
+            raise ValueError("time is out of range in UTC") from None
 
     @field_validator("type")
     @classmethod

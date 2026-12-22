@@ -44,3 +44,15 @@ def test_event_types():
         cleaning.started cleaning.finished photo.passed photo.failed
         desk.still_staying
     """.split())
+
+
+def test_event_rejects_empty_id():
+    with pytest.raises(ValidationError):
+        Event(**{**OK, "id": ""})
+
+
+@pytest.mark.parametrize("time", ["0001-01-01T00:00:00+05:00",
+                                  "9999-12-31T23:00:00-05:00"])
+def test_event_time_outside_the_utc_range_is_a_validation_error(time):
+    with pytest.raises(ValidationError):
+        Event(**{**OK, "time": time})
