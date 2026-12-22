@@ -192,3 +192,45 @@ def test_still_staying_withdraws_only_what_a_departure_raised():
     s, _ = play_on(s, booking_out("302"))
     s, fx = play_on(s, ev("stay-3", source="desk", type="desk.still_staying"))
     assert s.rooms["302"].departure == "departed" and fx == []
+
+
+def test_sighting_on_a_departed_room_does_not_move_the_party_back():
+    s, _ = play(*checked_in("302", 2), cam("left_room", "302", people=2, with_luggage=True),
+                cam("left_building", "302"))
+    s, _ = play_on(s, cam("left_room", "302", people=1, with_luggage=False))
+    assert s.rooms["302"].party_location == "departed"
+
+
+def test_checkout_for_another_booking_is_ignored():
+    start = checked_in("302", 2)
+    before, _ = play(*start)
+    after, _ = play(*start)
+    after, fx = play_on(after, booking_out("302").model_copy(update={"booking_id": "old"}))
+    assert after == before and fx == []
+
+
+def test_whole_party_back_in_the_room_forgets_the_luggage():
+    # One guest carries a bag to the car and comes back; later both just go out.
+    s, fx = play(*checked_in("302", 2), cam("left_room", "302", people=1, with_luggage=True),
+                 cam("entered_room", "302", people=1),
+                 cam("left_room", "302", people=2, with_luggage=False))
+    assert s.rooms["302"].departure == "none" and fx == []
+
+
+def test_luggage_is_remembered_while_someone_is_still_out():
+    s, fx = play(*checked_in("302", 3), cam("left_room", "302", people=2, with_luggage=True),
+                 cam("entered_room", "302", people=1),
+                 cam("left_room", "302", people=2, with_luggage=False))
+    assert s.rooms["302"].departure == "likely" and kinds(fx) == ["heads_up"]
+
+
+def test_camera_event_at_the_confidence_threshold_is_applied():
+    s, _ = play(*checked_in("302", 2),
+                cam("left_room", "302", people=2, with_luggage=False, confidence=0.5))
+    assert s.rooms["302"].people_in_room == 0
+
+
+def test_guest_card_on_a_vacant_room_changes_nothing():
+    before, _ = play()
+    after, fx = play(lock("guest_opened", "302"))
+    assert after == before and fx == []

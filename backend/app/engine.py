@@ -5,7 +5,7 @@ No I/O: replaying the same events from a new state gives the same state.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from app import hotel
@@ -62,15 +62,19 @@ def new_hotel_state() -> HotelState:
 def apply(state: HotelState, event: Event) -> list[Effect]:
     """Change the state as the event says and return what now needs doing.
 
-    An event that names no room, has no rule here, or lacks what its rule needs
-    changes nothing.
+    An event that names no room (other than a camera going off or online), has
+    no rule here, or lacks what its rule needs changes nothing.
     """
+    if event.type in _CAMERA_ONLINE:
+        _camera_status(state, event)
+        return []
     handler = _HANDLERS.get(event.type)
     if handler is None or event.room is None:
         return []
     room = state.rooms[event.room]
     before = color(room)
     kinds = handler(room, event)
+    _release_if_done(room)
     after = color(room)
     if after != before:
         state.transitions.append(Transition(event.time, room.room, before, after, event.id))
@@ -78,6 +82,8 @@ def apply(state: HotelState, event: Event) -> list[Effect]:
 
 
 def color(room: RoomState) -> str:
+    if not room.lock_online:
+        return "grey"
     if room.departure == "departed":
         return "yellow"
     if room.booking == "checked_in":
@@ -86,8 +92,48 @@ def color(room: RoomState) -> str:
 
 
 def markers(room: RoomState) -> list[str]:
-    """No markers are defined yet."""
-    return []
+    """What a room's card shows besides its colour, always in this order."""
+    shown = {
+        "away": (color(room) == "blue" and room.people_in_room == 0
+                 and room.departure == "none"),
+        "likely_leaving": room.departure == "likely",
+        "awaiting_confirmation": (room.departure == "departed"
+                                  and not room.checkout_confirmed),
+        "locks_only": not room.cameras_online,
+    }
+    return [marker for marker, applies in shown.items() if applies]
+
+
+def countdown_target(room: RoomState) -> datetime | None:
+    """When a yellow room should be ready, counted from the departure."""
+    if color(room) != "yellow" or room.departed_at is None:
+        return None
+    return room.departed_at + timedelta(minutes=settings.TURNAROUND_MINUTES)
+
+
+_CAMERA_ONLINE = {"camera.offline": False, "camera.online": True}
+
+
+def _camera_status(state: HotelState, event: Event) -> None:
+    camera_id = event.payload.get("camera_id")
+    if not isinstance(camera_id, str):
+        return
+    for room in hotel.rooms_covered(camera_id):
+        state.rooms[room].cameras_online = _CAMERA_ONLINE[event.type]
+
+
+def _release_if_done(room: RoomState) -> None:
+    """Make a room ready to sell once checkout is confirmed and the photo passed."""
+    if not (room.checkout_confirmed and room.cleaning == "cleaned"):
+        return
+    room.cleaning = "ready"
+    room.booking = "vacant"
+    room.booking_id = None
+    room.party_id = None
+    room.party_size = 0
+    room.departure = "none"
+    room.departed_at = None
+    room.party_location = None
 
 
 _Handler = Callable[[RoomState, Event], list[EffectKind]]
@@ -128,6 +174,9 @@ def _checked_in(room: RoomState, event: Event) -> list[EffectKind]:
 
 
 def _checked_out(room: RoomState, event: Event) -> list[EffectKind]:
+    # A late or repeated checkout of an earlier stay.
+    if event.booking_id != room.booking_id:
+        return []
     effects: list[EffectKind] = [] if room.departure == "departed" else ["release_cleaning"]
     room.booking = "checked_out"
     room.checkout_confirmed = True
@@ -147,6 +196,9 @@ def _entered_room(room: RoomState, event: Event) -> list[EffectKind]:
     # A guest is back inside, so no cleaner may be sent in.
     effects = [] if room.departure == "none" else _reset_departure(room)
     room.people_in_room = min(room.party_size, room.people_in_room + people)
+    if room.people_in_room == room.party_size:
+        # Everyone is back, so whatever luggage went out no longer matters.
+        room.luggage_out = False
     room.party_location = "in_room"
     return effects
 
@@ -161,7 +213,8 @@ def _left_room(room: RoomState, event: Event) -> list[EffectKind]:
     room.luggage_out |= with_luggage
     if room.people_in_room > 0:
         return []
-    room.party_location = "in_hotel"
+    if room.departure != "departed":
+        room.party_location = "in_hotel"
     # Only from "none": a repeated sighting must not warn twice, nor turn a
     # departed room back into a likely one.
     if room.luggage_out and room.departure == "none":
@@ -204,6 +257,9 @@ def _reset_departure(room: RoomState) -> list[EffectKind]:
     room.luggage_out = False
     room.departed_at = None
     room.party_location = "in_room"
+    # Any cleaning done or under way no longer counts.
+    if room.cleaning in ("cleaning", "cleaned"):
+        room.cleaning = "dirty"
     return effects
 
 
@@ -221,6 +277,24 @@ def _still_staying(room: RoomState, event: Event) -> list[EffectKind]:
     return _reset_departure(room)
 
 
+def _cleaning(status: Literal["cleaning", "cleaned"]) -> _Handler:
+    """Record the cleaner's progress, but only where there is a room to clean."""
+    def handler(room: RoomState, event: Event) -> list[EffectKind]:
+        # Stay-over cleaning, with the guest not departed, is not handled yet.
+        occupied = room.booking == "checked_in" and room.departure != "departed"
+        if room.cleaning != "ready" and not occupied:
+            room.cleaning = status
+        return []
+    return handler
+
+
+def _lock_status(online: bool) -> _Handler:
+    def handler(room: RoomState, event: Event) -> list[EffectKind]:
+        room.lock_online = online
+        return []
+    return handler
+
+
 _HANDLERS: dict[str, _Handler] = {
     # booking.created has no handler: a future reservation must not disturb
     # the guest now in the room.
@@ -233,5 +307,11 @@ _HANDLERS: dict[str, _Handler] = {
     "camera.vehicle_left": _left_building,
     "camera.returned_building": _returned_building,
     "lock.guest_opened": _guest_opened,
+    "lock.offline": _lock_status(False),
+    "lock.online": _lock_status(True),
+    "cleaning.started": _cleaning("cleaning"),
+    "cleaning.finished": _cleaning("cleaning"),
+    "photo.failed": _cleaning("cleaning"),
+    "photo.passed": _cleaning("cleaned"),
     "desk.still_staying": _still_staying,
 }

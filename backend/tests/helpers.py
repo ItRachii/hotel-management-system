@@ -23,7 +23,7 @@ def ev(event_id: str, hour: int = 8, day: int = 22, **fields) -> Event:
 _sequence = count(1)
 
 
-def _built(event_type: str, source: str, room: str, at: datetime | None = None,
+def _built(event_type: str, source: str, room: str | None, at: datetime | None = None,
            **fields) -> Event:
     number = next(_sequence)
     time = T(8) + timedelta(seconds=number) if at is None else at
@@ -56,6 +56,20 @@ def cam(kind: str, room: str, *, at: datetime | None = None, confidence: float =
 
 def lock(kind: str, room: str, at: datetime | None = None) -> Event:
     return _built(f"lock.{kind}", "lock", room, at)
+
+
+def hk(type: str, room: str) -> Event:
+    """A housekeeping event of the full type, such as "cleaning.started"."""
+    return _built(type, "housekeeping", room)
+
+
+def desk(kind: str, room: str) -> Event:
+    return _built(f"desk.{kind}", "desk", room)
+
+
+def cam_status(kind: str, camera_id: str) -> Event:
+    """A camera going offline or online; it names no room."""
+    return _built(f"camera.{kind}", "camera", None, payload={"camera_id": camera_id})
 
 
 def play(*events: Event) -> tuple[HotelState, list[Effect]]:
