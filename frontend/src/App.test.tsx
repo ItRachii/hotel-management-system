@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import type { Role } from './api'
 import App from './App'
-import { FakeSocket, server, twentyRooms, view } from './test-utils'
+import { FakeSocket, server, settle, twentyRooms, view } from './test-utils'
 
 const waiting = view({
   room: '302', color: 'yellow', booking_status: 'checked_in',
@@ -84,14 +84,15 @@ test('manager panel shows the party and the timeline in local time, newest first
 
 test('an empty timeline says so, and a push for the room loads it again', async () => {
   const { panel } = await open('manager')
-  expect(await within(panel).findByText('No activity yet')).toBeVisible()
+  act(() => FakeSocket.latest.open())
+  await settle()
+  expect(within(panel).getByText('No activity yet')).toBeVisible()
+  const fetched = server.count('/api/board')
   server.timeline = [{ time: '2026-12-22T08:00:00+00:00', type: 'lock.door_opened',
     summary: 'Door was opened', from_color: null, to_color: null }]
-  act(() => {
-    FakeSocket.latest.open()
-    FakeSocket.latest.push(view({ room: '302' }))
-  })
+  act(() => FakeSocket.latest.push(view({ room: '302' })))
   expect(await within(panel).findByText('Door was opened')).toBeVisible()
+  expect(server.count('/api/board')).toBe(fetched)
 })
 
 test('no action buttons unless a checkout awaits confirmation', async () => {
@@ -271,4 +272,5 @@ test('unknown values from the server do not break the page', async () => {
   })
   expect(screen.getAllByRole('button', { name: /^room /i })).toHaveLength(20)
   fireEvent.keyDown(document, { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

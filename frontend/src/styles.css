@@ -139,7 +139,12 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .card-type { font-size: 0.75rem; color: var(--muted); }
 .card-body { display: flex; flex-direction: column; gap: 4px; padding: 0 8px; }
 .card-changed { animation: changed 1.5s ease-out; }
+.card-changed-again { animation-name: changed-again; }
 @keyframes changed {
+  from { box-shadow: 0 0 0 6px var(--focus); }
+  to { box-shadow: 0 0 0 0 transparent; }
+}
+@keyframes changed-again {
   from { box-shadow: 0 0 0 6px var(--focus); }
   to { box-shadow: 0 0 0 0 transparent; }
 }
@@ -177,7 +182,10 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .panel-status .status-block { border-radius: 4px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.notice:empty { display: none; }
+/* Empty notices stay rendered so that screen readers announce what appears in them;
+   the margin takes back the gap around them. */
+.panel .notice:empty { margin-top: -12px; }
+.login-form .notice:empty { margin-top: -16px; }
 .notice { color: var(--danger); font-size: 0.875rem; font-weight: 600; }
 .party-line { font-weight: 600; }
 
@@ -200,6 +208,14 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 
 @media (min-width: 1100px) {
   .layout.has-side { grid-template-columns: minmax(0, 1fr) 340px; }
+  /* The panel stays in view, so opening a lower room does not scroll the page up. */
+  .side {
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+  }
+  .side > * { flex-shrink: 0; }
 }
 
 /* narrower: the party list goes below and the panel slides over the page */

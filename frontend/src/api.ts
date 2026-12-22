@@ -143,7 +143,7 @@ function connect(onRoom: (room: RoomView) => void, handlers: ConnectionHandlers 
       }
     } catch {
       // Updates alone cannot repair a missing snapshot: reconnect and fetch again.
-      if (!stopped && socket.readyState === WebSocket.OPEN) socket.close()
+      if (!stopped && latest === missed && socket.readyState === WebSocket.OPEN) socket.close()
     } finally {
       inFlight.delete(missed)
     }

@@ -6,8 +6,8 @@ import { colorClass, colorWords, markerLabel, roomTypeWords } from './words'
 
 const HIGHLIGHT_MS = 1500
 
-/** True for a moment after the colour changes. */
-function useJustChanged(color: string): boolean {
+/** For a moment after a colour change, the number of that change; otherwise 0. */
+function useJustChanged(color: string): number {
   const [seen, setSeen] = useState(color)
   const [changes, setChanges] = useState(0)
   const [settled, setSettled] = useState(0)
@@ -20,7 +20,7 @@ function useJustChanged(color: string): boolean {
     const timer = setTimeout(() => setSettled(changes), HIGHLIGHT_MS)
     return () => clearTimeout(timer)
   }, [changes])
-  return changes > settled
+  return changes > settled ? changes : 0
 }
 
 type Props = {
@@ -35,7 +35,9 @@ export function RoomCard({ room, selected = false, onSelect }: Props) {
   const changed = useJustChanged(room.color)
   const target = room.color === 'yellow' ? room.countdown_target_at : null
   const name = [`Room ${room.room}`, colorWords(room.color), ...room.markers.map(markerLabel)]
-  const classes = ['card', colorClass(room.color), changed && 'card-changed',
+  const classes = ['card', colorClass(room.color), changed > 0 && 'card-changed',
+    // Alternating the animation makes a change during the highlight start it again.
+    changed > 0 && changed % 2 === 0 && 'card-changed-again',
     selected && 'card-selected']
 
   return (

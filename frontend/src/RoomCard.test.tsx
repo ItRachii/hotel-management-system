@@ -67,6 +67,22 @@ test('unknown colour and marker values are shown as they are', () => {
   expect(screen.getByText('smoke')).toBeVisible()
 })
 
+test('a second change while highlighted starts the highlight again', () => {
+  const { rerender } = render(<RoomCard room={view({ color: 'blue' })} />)
+  const card = screen.getByRole('button')
+  rerender(<RoomCard room={view({ color: 'yellow' })} />)
+  const first = card.className
+  act(() => vi.advanceTimersByTime(1000))
+  rerender(<RoomCard room={view({ color: 'green' })} />)
+  // A different animation name is what makes the browser run it from the start.
+  expect(card).toHaveClass('card-changed')
+  expect(card.className).not.toBe(first.replace('status-yellow', 'status-green'))
+  act(() => vi.advanceTimersByTime(1000))
+  expect(card).toHaveClass('card-changed')
+  act(() => vi.advanceTimersByTime(600))
+  expect(card).not.toHaveClass('card-changed')
+})
+
 test('a colour change highlights the card for a moment', () => {
   const { rerender } = render(<RoomCard room={view({ color: 'blue' })} />)
   const card = screen.getByRole('button')

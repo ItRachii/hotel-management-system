@@ -7,9 +7,13 @@ const colorOf = (rooms: { room: string; color: string }[], room: string) =>
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 
 test('useBoard merges a pushed room update', async () => {
-  const { result, push } = renderBoardHook(twentyRooms())
+  const { result, push, load } = renderBoardHook(twentyRooms())
+  await load()
+  expect(result.current.rooms).toHaveLength(20)
+  const fetched = server.count('/api/board')
   push(view({ room: '302', color: 'yellow' }))
-  await waitFor(() => expect(result.current.rooms.find(r => r.room === '302')!.color).toBe('yellow'))
+  expect(result.current.rooms.find(r => r.room === '302')!.color).toBe('yellow')
+  expect(server.count('/api/board')).toBe(fetched)
 })
 
 test('the socket address follows the page and carries the token', () => {
@@ -17,9 +21,10 @@ test('the socket address follows the page and carries the token', () => {
   expect(FakeSocket.latest.url).toBe(`ws://${window.location.host}/ws?token=t`)
 })
 
-test('a snapshot that arrives late does not undo a pushed update', async () => {
+test('a push while the board is still loading survives the older snapshot', async () => {
   const { result, push } = renderBoardHook(twentyRooms())
   push(view({ room: '302', color: 'blue' }))
+  expect(result.current.rooms).toHaveLength(0)
   await waitFor(() => expect(result.current.rooms).toHaveLength(20))
   expect(colorOf(result.current.rooms, '302')).toBe('blue')
 })
@@ -79,6 +84,22 @@ test('a board that fails to load is retried by reconnecting', async () => {
   await tick(0)
   expect(result.current.rooms).toHaveLength(20)
   expect(result.current.connected).toBe(true)
+})
+
+test('the failure of an overtaken board request leaves the socket open', async () => {
+  const { result, load } = renderBoardHook(twentyRooms())
+  await load()
+  const requests: ((response: Response) => void)[] = []
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => requests.push(resolve))))
+  await act(async () => {
+    void result.current.refresh()
+    void result.current.refresh()
+    requests[0](Response.json({}, { status: 500 }))
+  })
+  expect(FakeSocket.latest.readyState).toBe(FakeSocket.OPEN)
+  await act(async () => requests[1](Response.json({}, { status: 500 })))
+  expect(FakeSocket.latest.readyState).toBe(FakeSocket.CLOSED)
+  expect(result.current.connected).toBe(false)
 })
 
 test('close code 4401 ends the session and does not reconnect', async () => {

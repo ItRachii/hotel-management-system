@@ -83,12 +83,30 @@ export const server = {
   /** Paths that fail, with the status they fail with. */
   failures: {} as Record<string, number>,
   calls: [] as Call[],
+  /** Requests whose answer has not yet been read. */
+  pending: 0,
   count(path: string): number {
     return this.calls.filter((call) => call.path === path).length
   },
 }
 
 async function fakeFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const response = respond(path, init)
+  if (!response.ok) return response
+  server.pending += 1
+  const read = response.json.bind(response)
+  response.json = () => read().finally(() => { server.pending -= 1 })
+  return response
+}
+
+/** Lets every request under way finish, and any that its answer starts. */
+export async function settle() {
+  do {
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+  } while (server.pending > 0)
+}
+
+function respond(path: string, init: RequestInit): Response {
   const headers = (init.headers ?? {}) as Record<string, string>
   server.calls.push({
     method: init.method ?? 'GET',
@@ -114,6 +132,7 @@ export function installFakes() {
   server.loginRole = 'manager'
   server.failures = {}
   server.calls = []
+  server.pending = 0
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.stubGlobal('fetch', vi.fn(fakeFetch))
 }
@@ -129,5 +148,10 @@ export function renderBoardHook(rooms: RoomView[]) {
       socket.push(room)
     })
   }
-  return { ...rendered, push }
+  /** Connects and waits until the board is loaded and nothing is in flight. */
+  async function load() {
+    act(() => FakeSocket.latest.open())
+    await settle()
+  }
+  return { ...rendered, push, load }
 }
