@@ -316,6 +316,129 @@ def test_an_unlimited_speed_never_sleeps(client):
     drive(client, sleep=sleep)
 
 
+# --- what can go wrong mid-run ---
+
+class Meddling:
+    """A client on which something happens just before a chosen request."""
+
+    def __init__(self, client, matches, action):
+        self.client = client
+        self.matches = matches
+        self.action = action
+        self.logins = 0
+
+    def get(self, url, **kwargs):
+        return self._do("get", url, kwargs)
+
+    def post(self, url, **kwargs):
+        self.logins += url == "/api/login"
+        return self._do("post", url, kwargs)
+
+    def _do(self, method, url, kwargs):
+        if self.matches(url):
+            replacement = self.action(method, url, kwargs)
+            if replacement is not None:
+                return replacement
+        return getattr(self.client, method)(url, **kwargs)
+
+
+def once():
+    seen = []
+
+    def first(url):
+        if "confirm-checkout" not in url or seen:
+            return False
+        seen.append(url)
+        return True
+
+    return first
+
+
+def test_a_departure_somebody_else_confirmed_is_not_a_failure(client):
+    def someone_else_first(method, url, kwargs):
+        client.post(url, **kwargs)  # then ours is answered 409
+
+    counts, lines = drive(Meddling(client, once(), someone_else_first))
+    assert counts["unexpected failures"] == 0
+    assert any("departure already handled" in line for line in lines)
+    assert counts["confirmed departures"] >= len(rooms_of(early_departure)) - 1
+
+
+@pytest.mark.parametrize("request_url", ["confirm-checkout", "/api/board",
+                                         "/check-in"])
+def test_a_refused_token_gets_one_fresh_login_and_retry(client, request_url):
+    calls = []
+
+    def stale_once(method, url, kwargs):
+        calls.append(url)
+        # The third time, so that the run is well under way.
+        if len(calls) == 3:
+            return httpx.Response(401, json={"detail": "not logged in"})
+
+    meddling = Meddling(client, lambda url: request_url in url, stale_once)
+    counts, _ = drive(meddling)
+    assert meddling.logins == 2
+    assert counts["unexpected failures"] == 0
+    assert counts["check-ins"] == 20
+
+
+def test_the_run_stops_if_logging_in_again_is_refused(client):
+    refused = []
+
+    def refuse(method, url, kwargs):
+        if url == "/api/login" and not refused:
+            refused.append(False)  # let the first login through
+            return None
+        refused.append(True)
+        return httpx.Response(401, json={"detail": "not logged in"})
+
+    meddling = Meddling(client, lambda url: url in ("/api/login", "/api/board"), refuse)
+    counts, lines = drive(meddling)
+    assert meddling.logins == 2
+    assert counts["unexpected failures"] == 1
+    assert counts["check-ins"] == 0
+    assert "stopped: could not log in again" in lines[-2]
+    assert lines[-1].startswith("summary:")
+
+
+def test_a_wrong_adapter_key_does_not_trigger_a_new_login(client):
+    meddling = Meddling(client, lambda url: False, None)
+    run_day(meddling, 1, float("inf"), username=username("front_desk"),
+            password=PASSWORDS["front_desk"], adapter_key="wrong", log=lambda line: None)
+    assert meddling.logins == 1
+
+
+def test_a_connection_lost_mid_run_is_reported_with_the_summary(
+        client, monkeypatch, capsys):
+    def drop(method, url, kwargs):
+        raise httpx.ConnectError("refused")
+
+    calls = []
+    meddling = Meddling(client, lambda url: url == "/api/events"
+                        and len(calls.append(url) or calls) == 5, drop)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return meddling
+
+        def __exit__(self, *error):
+            return False
+
+    monkeypatch.setattr(run.httpx, "Client", FakeClient)
+    status = run.main(["--url", "http://localhost:9", "--speed", "inf",
+                       "--username", username("front_desk"),
+                       "--password", PASSWORDS["front_desk"],
+                       "--adapter-key", ADAPTER_KEY])
+    output = capsys.readouterr()
+    assert status == 1
+    assert "lost connection to http://localhost:9" in output.err
+    assert "cannot reach" not in output.err
+    assert "summary:" in output.out and "check-ins" in output.out
+
+
 # --- the command line ---
 
 @pytest.fixture

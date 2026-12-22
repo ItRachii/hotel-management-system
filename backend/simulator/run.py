@@ -29,7 +29,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
-from dotenv import dotenv_values  # comes with pydantic-settings
+from dotenv import dotenv_values
 
 from app.events import Event
 from simulator.journeys import (
@@ -40,6 +40,14 @@ _CLEANER_ARRIVES_MINUTES = (2, 8)
 _CONFIRM_AFTER = timedelta(minutes=5)
 _DESK_AFTER = timedelta(minutes=2)
 _FAILED = "unexpected failures"
+
+
+class LostConnection(Exception):
+    """The server stopped answering after the day had started."""
+
+
+class _LoginRefused(Exception):
+    """The token was refused and so was logging in again."""
 # Beside the backend's own settings, wherever the command is run from.
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 _CREDENTIALS = (("username", "SIM_USERNAME"),
@@ -60,6 +68,7 @@ class _Day:
         self.counts: Counter = Counter()
         self.adapter = {"X-Adapter-Key": adapter_key}
         self.desk: dict = {}
+        self._login: dict = {}
         self.start = datetime.now(UTC).replace(hour=8, minute=0, second=0, microsecond=0)
         self.now = timedelta(0)  # simulated time since the start
         # Keeps this run's ids apart from those of earlier runs on the same log.
@@ -95,17 +104,27 @@ class _Day:
         self.counts[_FAILED] += 1
         self.say(f"ERROR {what}: {response.status_code} {response.text}")
 
-    def post(self, what: str, url: str, headers: dict, body: dict | None = None):
+    def answer(self, what: str, response):
         """The response body, or None after logging the failure."""
-        response = self.client.post(url, json=body, headers=headers)
         if response.status_code != 200:
             self.fail(what, response)
             return None
         return response.json()
 
+    def as_desk(self, method: str, url: str, **kwargs):
+        """A front desk request, logging in afresh once if the token is refused."""
+        send = getattr(self.client, method)
+        response = send(url, headers=self.desk, **kwargs)
+        if response.status_code == 401:  # a restarted server forgets its tokens
+            if not self.log_in(**self._login):
+                raise _LoginRefused
+            response = send(url, headers=self.desk, **kwargs)
+        return response
+
     def log_in(self, username: str, password: str) -> bool:
-        answer = self.post("log in", "/api/login", {},
-                           {"username": username, "password": password})
+        self._login = {"username": username, "password": password}
+        answer = self.answer("log in", self.client.post(
+            "/api/login", json=self._login, headers={}))
         if answer is None:
             return False
         self.desk = {"Authorization": f"Bearer {answer['token']}"}
@@ -117,8 +136,10 @@ class _Day:
         resend = event_id in self._stamps
         stamp = self._stamps.setdefault(event_id, datetime.now(UTC))
         body = event.model_copy(update={"id": event_id, "time": stamp})
-        answer = self.post(f"{event.type} for {event.room or 'the hotel'}",
-                           "/api/events", self.adapter, body.model_dump(mode="json"))
+        answer = self.answer(
+            f"{event.type} for {event.room or 'the hotel'}",
+            self.client.post("/api/events", json=body.model_dump(mode="json"),
+                             headers=self.adapter))
         if answer is None:
             return
         if answer["stored"]:
@@ -136,17 +157,17 @@ class _Day:
 
     def check_in(self, visit: Visit) -> None:
         arrival = datetime.now(UTC)
-        booking = self.post(f"booking for {visit.room}", "/api/bookings", self.desk, {
-            "room": visit.room,
-            "party_size": visit.party_size,
-            "expected_arrival": arrival.isoformat(),
-            "expected_checkout": (arrival + timedelta(days=1)).isoformat(),
-            "has_vehicle": visit.has_vehicle,
-        })
+        booking = self.answer(f"booking for {visit.room}", self.as_desk(
+            "post", "/api/bookings", json={
+                "room": visit.room,
+                "party_size": visit.party_size,
+                "expected_arrival": arrival.isoformat(),
+                "expected_checkout": (arrival + timedelta(days=1)).isoformat(),
+                "has_vehicle": visit.has_vehicle,
+            }))
         if booking is None:
             return
-        response = self.client.post(f"/api/bookings/{booking['id']}/check-in",
-                                    headers=self.desk)
+        response = self.as_desk("post", f"/api/bookings/{booking['id']}/check-in")
         if response.status_code == 409:
             self.counts["guests skipped"] += 1
             self.say(f"{visit.room} not ready, guest skipped")
@@ -172,8 +193,8 @@ class _Day:
                     partial(self.check_out, visit.room, booking["id"]))
 
     def check_out(self, room: str, booking_id: str) -> None:
-        if self.post(f"check-out for {room}", f"/api/bookings/{booking_id}/check-out",
-                     self.desk) is None:
+        response = self.as_desk("post", f"/api/bookings/{booking_id}/check-out")
+        if self.answer(f"check-out for {room}", response) is None:
             return
         self.counts["desk check-outs"] += 1
         self.say(f"{room} checked out at the desk")
@@ -182,18 +203,21 @@ class _Day:
     def confirm(self, room: str, token: object) -> None:
         if self._confirms.get(room) is not token:
             return
-        if self.post(f"confirm-checkout for {room}",
-                     f"/api/rooms/{room}/confirm-checkout", self.desk) is None:
+        response = self.as_desk("post", f"/api/rooms/{room}/confirm-checkout")
+        if response.status_code == 409:  # someone at the board got there first
+            self.say(f"{room} departure already handled")
+        elif self.answer(f"confirm-checkout for {room}", response) is None:
             return
-        self.counts["confirmed departures"] += 1
-        self.say(f"{room} departure confirmed by the desk")
+        else:
+            self.counts["confirmed departures"] += 1
+            self.say(f"{room} departure confirmed by the desk")
         self.react()
 
     # --- what the board asks for ---
 
     def react(self) -> None:
         """Schedule or call off work according to what the board now shows."""
-        response = self.client.get("/api/board", headers=self.desk)
+        response = self.as_desk("get", "/api/board")
         if response.status_code != 200:
             self.fail("board", response)
             return
@@ -259,16 +283,30 @@ def run_day(client, seed: int, speed: float, *, username: str, password: str,
     rng = random.Random(seed)
     day = _Day(client, rng, speed, adapter_key, log, sleep)
     if day.log_in(username, password):
-        plan = day_plan(seed, day.start, rng)
-        for visit in plan.visits:
-            day.at(visit.check_in_at, partial(day.check_in, visit))
-        for offset, event in plan.outages:
-            day.at(offset, partial(day.send, event))
-        day.react()
-        day.play()
-    log("summary: " + ", ".join(f"{name} {number}"
-                                for name, number in sorted(day.counts.items())))
+        try:
+            _play_day(day, seed, rng)
+        except _LoginRefused:
+            day.say("stopped: could not log in again")
+        except httpx.HTTPError as error:
+            log(_totals(day.counts))
+            raise LostConnection(str(error)) from error
+    log(_totals(day.counts))
     return day.counts
+
+
+def _play_day(day: _Day, seed: int, rng: random.Random) -> None:
+    plan = day_plan(seed, day.start, rng)
+    for visit in plan.visits:
+        day.at(visit.check_in_at, partial(day.check_in, visit))
+    for offset, event in plan.outages:
+        day.at(offset, partial(day.send, event))
+    day.react()
+    day.play()
+
+
+def _totals(counts: Counter) -> str:
+    return "summary: " + ", ".join(f"{name} {number}"
+                                   for name, number in sorted(counts.items()))
 
 
 def _speed(text: str) -> float:
@@ -323,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
                 password=args.password, adapter_key=args.adapter_key,
                 # Flushed, so that the lines appear as they happen when piped.
                 log=partial(print, flush=True))
+    except LostConnection as error:
+        print(f"lost connection to {args.url}: {error}", file=sys.stderr)
+        return 1
     except httpx.HTTPError as error:
         print(f"cannot reach {args.url}: {error}", file=sys.stderr)
         return 1
