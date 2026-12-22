@@ -13,14 +13,15 @@ dependencies = [
     "pydantic>=2",
     "pydantic-settings",
     "pyjwt",
+    "httpx",
 ]
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]"]
-dev = ["pytest", "httpx", "httpx2"]
+dev = ["pytest", "httpx2"]
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["app*", "simulator*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
