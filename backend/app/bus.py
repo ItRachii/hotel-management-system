@@ -40,7 +40,11 @@ class Bus:
         return effects
 
     def subscribe(self, fn: Subscriber) -> Callable[[], None]:
-        """Call fn for each new event until the returned function is called."""
+        """Call fn for each new event until the returned function is called.
+
+        fn runs inside the publish lock: it must not call publish (that would
+        deadlock) and should return quickly.
+        """
         key = object()
         self._subscribers[key] = fn
 

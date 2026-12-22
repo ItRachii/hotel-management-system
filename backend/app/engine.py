@@ -181,8 +181,8 @@ def _checked_out(room: RoomState, event: Event) -> list[EffectKind]:
     if room.booking != "checked_in" or event.booking_id != room.booking_id:
         return []
     effects: list[EffectKind] = [] if room.departure == "departed" else ["release_cleaning"]
-    # Written by the retention purge: a cleaning that counted only because of
-    # camera events it has since deleted.
+    # Written by app.retention: a cleaning that counted only because of camera
+    # events it has since deleted.
     cleaning = event.payload.get("cleaning_before_checkout")
     if cleaning in ("cleaning", "cleaned"):
         room.cleaning = cleaning
