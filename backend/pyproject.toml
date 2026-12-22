@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hotel-backend"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "anyio>=4.16.0",
+    "fastapi>=0.168.4",
+    "uvicorn[standard]>=0.58.0",
+    "sqlalchemy>=2",
+    "pydantic>=2",
+    "pydantic-settings>=2.16.4",
+    "pyjwt>=2.15.1",
+    "httpx>=0.29.0",
+    "python-dotenv>=1.2.4",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]"]
+dev = ["pytest>=9.2.0", "httpx2>=2.18.1"]
+
+[tool.setuptools.packages.find]
+include = ["app*", "simulator*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
