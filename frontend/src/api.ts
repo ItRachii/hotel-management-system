@@ -102,16 +102,21 @@ export type ConnectionHandlers = {
 /** Call it to disconnect. */
 export type Connection = (() => void) & { refresh: () => Promise<void> }
 
-function pushedRoom(data: unknown): RoomView | null {
+type Message = { type?: unknown; room?: Partial<RoomView> }
+
+function parsed(data: unknown): Message | null {
   try {
-    const message = JSON.parse(String(data)) as { type?: unknown; room?: Partial<RoomView> }
-    const room = message.room
-    const usable = message.type === 'room' && typeof room?.room === 'string'
-      && typeof room.color === 'string' && Array.isArray(room.markers)
-    return usable ? (room as RoomView) : null
+    return JSON.parse(String(data)) as Message | null
   } catch {
     return null
   }
+}
+
+function pushedRoom(message: Message): RoomView | null {
+  const room = message.room
+  const usable = message.type === 'room' && typeof room?.room === 'string'
+      && typeof room.color === 'string' && Array.isArray(room.markers)
+  return usable ? (room as RoomView) : null
 }
 
 export function mergeRoom(rooms: RoomView[], update: RoomView): RoomView[] {
@@ -121,7 +126,8 @@ export function mergeRoom(rooms: RoomView[], update: RoomView): RoomView[] {
 function connect(onRoom: (room: RoomView) => void, handlers: ConnectionHandlers = {}): Connection {
   const token = loadSession()?.token ?? ''
   const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const url = `${scheme}//${window.location.host}/ws?token=${encodeURIComponent(token)}`
+  // The token is not put in the address, which servers write to their logs.
+  const url = `${scheme}//${window.location.host}/ws`
   // For each board request under way, the updates pushed since it was made.
   const inFlight = new Set<RoomView[]>()
   let latest: RoomView[] | null = null
@@ -151,12 +157,16 @@ function connect(onRoom: (room: RoomView) => void, handlers: ConnectionHandlers 
 
   function open(): void {
     socket = new WebSocket(url)
-    socket.onopen = () => {
-      handlers.onStatus?.(true)
-      void refresh()
-    }
+    socket.onopen = () => socket.send(JSON.stringify({ type: 'auth', token }))
     socket.onmessage = (event: MessageEvent) => {
-      const room = pushedRoom(event.data)
+      const message = parsed(event.data)
+      // The server is now listening: a board fetched from here on misses nothing.
+      if (message?.type === 'ready') {
+        handlers.onStatus?.(true)
+        void refresh()
+        return
+      }
+      const room = message && pushedRoom(message)
       if (!room) return
       inFlight.forEach((missed) => missed.push(room))
       onRoom(room)

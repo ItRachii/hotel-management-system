@@ -8,10 +8,10 @@ from starlette.websockets import WebSocketDisconnect
 
 from api_helpers import (
     ADAPTER_KEY, JWT_SECRET, PASSWORDS, book_and_check_in, booking_body,
-    create_booking, current_booking, login, post_event, raw, room, token, username,
-    valid_event,
+    create_booking, current_booking, live_socket, login, post_event, raw, room, token,
+    username, valid_event,
 )
-from app import auth
+from app import api, auth
 from app.config import settings
 from app.engine import CLEANING_BEFORE_CHECKOUT
 from app.events import EVENT_TYPES, Event
@@ -97,11 +97,12 @@ def test_timeline_explains_changes(client):
     assert top["from_color"] == "blue" and top["to_color"] == "yellow" and top["summary"]
 
 
-def test_websocket_pushes_room_updates_by_role(client):
-    with client.websocket_connect(f"/ws?token={token('front_desk')}") as ws:
+@pytest.mark.parametrize("role", ["manager", "front_desk"])
+def test_websocket_pushes_a_room_update_to_either_role(client, role):
+    with live_socket(client, role) as ws:
         book_and_check_in(client, "302", 2)
         msg = ws.receive_json()
-        assert msg["type"] == "room" and msg["room"]["room"] == "302" and "party" not in msg["room"]
+    assert msg["type"] == "room" and msg["room"]["room"] == "302"
 
 
 def test_no_requests_without_login(client):
@@ -265,6 +266,32 @@ def test_validation_errors_do_not_echo_what_was_sent(client):
     assert response.status_code == 422
 
 
+# --- who is told where a party is ---
+
+PARTY_MARKERS = {"away", "likely_leaving"}
+
+
+def step_out(client, booking, number, *, with_luggage):
+    """The whole booked pair leave the room."""
+    post_event(client, cam("left_room", number, people=2, with_luggage=with_luggage,
+                           party_id=booking["party_id"]))
+
+
+def test_front_desk_board_never_says_where_a_party_is(client):
+    step_out(client, book_and_check_in(client, "302", 2), "302", with_luggage=False)
+    step_out(client, book_and_check_in(client, "303", 2), "303", with_luggage=True)
+    post_event(client, cam_status("offline", "cam-floor-3"))
+
+    def markers_by_room(role):
+        rooms = client.get("/api/board", headers=login(role)).json()["rooms"]
+        return {r["room"]: r["markers"] for r in rooms if r["room"] in ("302", "303")}
+
+    assert markers_by_room("manager") == {
+        "302": ["away", "locks_only"], "303": ["likely_leaving", "locks_only"]}
+    assert markers_by_room("front_desk") == {
+        "302": ["locks_only"], "303": ["locks_only"]}
+
+
 # --- bookings and the desk ---
 
 def test_booking_round_trip(client):
@@ -401,18 +428,83 @@ def test_camera_status_shows_in_the_timelines_it_covers(client):
 
 # --- websocket ---
 
-@pytest.mark.parametrize("query", ["", "?token=", "?token=rubbish"])
-def test_websocket_closes_with_4401_without_a_good_token(client, query):
-    with client.websocket_connect(f"/ws{query}") as ws:
-        with pytest.raises(WebSocketDisconnect) as closed:
-            ws.receive_json()
-    assert closed.value.code == 4401
+def closed_with(ws):
+    """The close code, when the next thing the socket is sent is the close."""
+    with pytest.raises(WebSocketDisconnect) as closed:
+        ws.receive_json()
+    return closed.value.code
+
+
+def signed(**claims):
+    claims = {"sub": "x", "role": "manager",
+              "exp": datetime.now(UTC) + timedelta(hours=1), **claims}
+    return jwt.encode(claims, JWT_SECRET, "HS256")
+
+
+@pytest.mark.parametrize("first", [
+    '{"type": "auth", "token": "rubbish"}',
+    '{"type": "auth", "token": ""}',
+    '{"type": "auth", "token": 7}',
+    '{"type": "auth", "token": "\\ud800"}',
+    '{"type": "auth"}',
+    '{"type": "hello", "token": "GOOD"}',
+    '{"token": "GOOD"}',
+    '["auth", "GOOD"]',
+    '"GOOD"',
+    'GOOD',
+    '[' * 3000,
+])
+def test_websocket_closes_with_4401_on_a_bad_first_message(client, first):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(first.replace("GOOD", token("manager")))
+        assert closed_with(ws) == 4401
+    assert client.app.state.bus._subscribers == {}
+
+
+def test_websocket_closes_with_4401_on_an_expired_token_or_a_binary_message(client):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "auth",
+                      "token": signed(exp=datetime.now(UTC) - timedelta(seconds=1))})
+        assert closed_with(ws) == 4401
+    with client.websocket_connect("/ws") as ws:
+        ws.send_bytes(b"{}")
+        assert closed_with(ws) == 4401
+
+
+def test_websocket_allows_five_seconds_to_authenticate():
+    assert api.AUTH_TIMEOUT_SECONDS == 5
+
+
+@pytest.mark.parametrize("query", ["", "?token=GOOD"])
+def test_websocket_that_sends_no_auth_is_closed_and_sent_nothing(client, monkeypatch, query):
+    # A token in the address no longer counts.
+    monkeypatch.setattr(api, "AUTH_TIMEOUT_SECONDS", 0.5)
+    with client.websocket_connect(f"/ws{query.replace('GOOD', token('manager'))}") as ws:
+        post_event(client, cam_status("offline", "cam-floor-4"))
+        assert client.app.state.bus._subscribers == {}
+        assert closed_with(ws) == 4401
+
+
+def test_websocket_sends_nothing_that_happened_before_authentication(client):
+    with client.websocket_connect("/ws") as ws:
+        post_event(client, cam_status("offline", "cam-floor-4"))
+        ws.send_json({"type": "auth", "token": token("manager")})
+        assert ws.receive_json() == {"type": "ready"}
+        post_event(client, cam_status("offline", "cam-floor-1"))
+        assert ws.receive_json()["room"]["room"] == "101"
+
+
+def test_websocket_that_leaves_before_authenticating_is_not_an_error(client, caplog):
+    with client.websocket_connect("/ws"):
+        pass
+    assert client.app.state.bus._subscribers == {}
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
 
 def messages_for_a_departure(client, role):
     """What a socket of the role is sent as an occupied room's guests leave."""
     booking = book_and_check_in(client, "302", 2)
-    with client.websocket_connect(f"/ws?token={token(role)}") as ws:
+    with live_socket(client, role) as ws:
         depart(client, booking)
         messages = [ws.receive_json(), ws.receive_json()]
     assert [m["room"]["room"] for m in messages] == ["302", "302"]
@@ -431,9 +523,24 @@ def test_websocket_sends_managers_the_party_of_an_occupied_room(client):
         {"size": 2, "location": "in_hotel"}, {"size": 2, "location": "departed"}]
 
 
+@pytest.mark.parametrize("role, shown", [
+    ("manager", [["away"], ["likely_leaving"]]),
+    ("front_desk", [[], []]),
+])
+def test_websocket_says_where_a_party_is_to_managers_only(client, role, shown):
+    first = book_and_check_in(client, "302", 2)
+    second = book_and_check_in(client, "303", 2)
+    with live_socket(client, role) as ws:
+        step_out(client, first, "302", with_luggage=False)
+        step_out(client, second, "303", with_luggage=True)
+        rooms = [ws.receive_json()["room"] for _ in range(2)]
+    assert [r["booking_status"] for r in rooms] == ["checked_in", "checked_in"]
+    assert [r["markers"] for r in rooms] == shown
+
+
 def test_websocket_sends_managers_the_board_shape(client):
     b = book_and_check_in(client, "302", 2)
-    with client.websocket_connect(f"/ws?token={token('manager')}") as ws:
+    with live_socket(client, "manager") as ws:
         depart(client, b)
         ws.receive_json()
         message = ws.receive_json()
@@ -442,7 +549,7 @@ def test_websocket_sends_managers_the_board_shape(client):
 
 
 def test_websocket_sends_every_room_a_camera_covers(client):
-    with client.websocket_connect(f"/ws?token={token('front_desk')}") as ws:
+    with live_socket(client, "front_desk") as ws:
         post_event(client, cam_status("offline", "cam-lobby"))
         post_event(client, cam_status("offline", "cam-floor-4"))
         rooms = [ws.receive_json()["room"] for _ in range(4)]
@@ -452,7 +559,7 @@ def test_websocket_sends_every_room_a_camera_covers(client):
 
 def test_websocket_unsubscribes_when_closed(client):
     bus = client.app.state.bus
-    with client.websocket_connect(f"/ws?token={token('manager')}"):
+    with live_socket(client, "manager"):
         assert len(bus._subscribers) == 1
     assert bus._subscribers == {}
 
@@ -460,7 +567,7 @@ def test_websocket_unsubscribes_when_closed(client):
 def test_websocket_that_cannot_keep_up_is_dropped(client, monkeypatch):
     # A camera covers four rooms: more than the queue holds.
     monkeypatch.setattr("app.api.QUEUE_LIMIT", 2)
-    with client.websocket_connect(f"/ws?token={token('manager')}") as ws:
+    with live_socket(client, "manager") as ws:
         post_event(client, cam_status("offline", "cam-floor-4"))
         with pytest.raises(WebSocketDisconnect) as closed:
             for _ in range(5):

@@ -84,8 +84,8 @@ buttons.
 
 | Marker | Meaning |
 | --- | --- |
-| Away | Everyone is out of the room, without luggage. |
-| Likely leaving | Everyone has left the room with luggage. |
+| Away | Everyone is out of the room, without luggage. Manager only. |
+| Likely leaving | Everyone has left the room with luggage. Manager only. |
 | Confirm checkout? | The party appears to have departed. Open the room and choose "Confirm checkout" or "Still staying". |
 | Locks only | The camera covering this room is offline. |
 

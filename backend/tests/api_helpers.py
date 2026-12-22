@@ -4,6 +4,7 @@ The `client` fixture in conftest.py configures USERS and ADAPTER_KEY.
 """
 
 import hashlib
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import count
 
@@ -39,6 +40,15 @@ def token(role: str) -> str:
 def login(role: str) -> dict:
     """Authorization headers for the role."""
     return {"Authorization": f"Bearer {token(role)}"}
+
+
+@contextmanager
+def live_socket(client, role: str):
+    """A WebSocket logged in as the role and listening."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "auth", "token": token(role)})
+        assert ws.receive_json() == {"type": "ready"}
+        yield ws
 
 
 _sequence = count(1)

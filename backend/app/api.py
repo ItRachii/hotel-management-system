@@ -6,6 +6,7 @@ in the thread pool and not on the event loop.
 
 import asyncio
 import hmac
+import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -38,18 +39,25 @@ router = APIRouter()
 
 # Messages a socket may fall behind by before it is dropped.
 QUEUE_LIMIT = 100
+# How long a new socket has to send its token.
+AUTH_TIMEOUT_SECONDS = 5
+# Markers that say where a party is: like the party itself, for managers only.
+_PARTY_MARKERS = ("away", "likely_leaving")
 
 
 # --- what goes out ---
 
 def room_view(room: RoomState, role: str) -> dict:
     """A room as the board and the WebSocket show it to the role."""
+    shown = markers(room)
+    if role != "manager":
+        shown = [marker for marker in shown if marker not in _PARTY_MARKERS]
     view = {
         "room": room.room,
         "floor": hotel.floor(room.room),
         "room_type": hotel.room_type(room.room),
         "color": color(room),
-        "markers": markers(room),
+        "markers": shown,
         "booking_status": room.booking,
         "departed_at": _iso(room.departed_at),
         "countdown_target_at": _iso(countdown_target(room)),
@@ -340,12 +348,19 @@ def _affected(event: Event) -> list[str]:
 
 
 @router.websocket("/ws")
-async def live(websocket: WebSocket, token: str = "") -> None:
-    role = auth.role_of(token)
-    if role is None:
-        # Accepted first: a browser sees the close code only on an open socket.
-        await websocket.accept()
-        await websocket.close(code=4401)
+async def live(websocket: WebSocket) -> None:
+    """Room updates, once the client has sent {"type": "auth", "token": ...}.
+
+    The token is not taken from the address, which servers write to their logs.
+    """
+    # Accepted first: a browser sees the close code only on an open socket.
+    await websocket.accept()
+    try:
+        role = await _authenticated_role(websocket)
+        if role is None:
+            await websocket.close(code=4401)
+            return
+    except WebSocketDisconnect:
         return
 
     bus: Bus = websocket.app.state.bus
@@ -367,10 +382,12 @@ async def live(websocket: WebSocket, token: str = "") -> None:
         if messages:
             loop.call_soon_threadsafe(enqueue, messages)
 
-    # Before accepting, so that nothing published once the client is in is missed.
     unsubscribe = bus.subscribe(notify)
     try:
-        await websocket.accept()
+        # After subscribing: a board fetched on seeing this misses nothing. Sent
+        # ahead of the queue's sender, so it comes before any room.
+        with suppress(WebSocketDisconnect):
+            await websocket.send_json({"type": "ready"})
         # An anyio task group, so that cancelling the handler ends cleanly.
         async with anyio.create_task_group() as group:
             async def until_first_end(step: Callable[[], Awaitable]) -> None:
@@ -387,6 +404,25 @@ async def live(websocket: WebSocket, token: str = "") -> None:
             await websocket.close(code=1013)  # try again later
     finally:
         unsubscribe()
+
+
+async def _authenticated_role(websocket: WebSocket) -> str | None:
+    """The role in the first message's token; None if it is late or no good."""
+    try:
+        with anyio.fail_after(AUTH_TIMEOUT_SECONDS):
+            message = await websocket.receive()
+    except TimeoutError:
+        return None
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(message.get("code", 1000))
+    try:
+        body = json.loads(message.get("text") or "")
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(body, dict) or body.get("type") != "auth":
+        return None
+    token = body.get("token")
+    return auth.role_of(token) if isinstance(token, str) else None
 
 
 async def _send(websocket: WebSocket, queue: asyncio.Queue) -> None:

@@ -39,7 +39,7 @@ def role_of(token: str) -> str | None:
     try:
         claims = jwt.decode(token, _secret(), algorithms=["HS256"],
                             options={"require": ["sub", "role", "exp"]})
-    except jwt.InvalidTokenError:
+    except (jwt.InvalidTokenError, UnicodeError):  # a lone surrogate
         return None
     return claims["role"] if claims["role"] in ROLES else None
 

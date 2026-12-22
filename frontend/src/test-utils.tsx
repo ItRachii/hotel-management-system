@@ -36,6 +36,8 @@ export class FakeSocket {
   }
 
   readonly url: string
+  /** What the client has sent. */
+  readonly sent: string[] = []
   readyState = FakeSocket.CONNECTING
   onopen: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
@@ -46,9 +48,24 @@ export class FakeSocket {
     FakeSocket.instances.push(this)
   }
 
+  /** Connects and, as the server does, answers the client's token with "ready". */
   open() {
+    this.connect()
+    if (this.sent.length > 0) this.ready()
+  }
+
+  /** Connects, leaving the token unanswered. */
+  connect() {
     this.readyState = FakeSocket.OPEN
     this.onopen?.()
+  }
+
+  ready() {
+    this.onmessage?.({ data: JSON.stringify({ type: 'ready' }) })
+  }
+
+  send(data: string) {
+    this.sent.push(data)
   }
 
   push(room: RoomView) {

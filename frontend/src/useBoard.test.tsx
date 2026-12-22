@@ -16,9 +16,35 @@ test('useBoard merges a pushed room update', async () => {
   expect(server.count('/api/board')).toBe(fetched)
 })
 
-test('the socket address follows the page and carries the token', () => {
+test('the socket address follows the page and never carries the token', () => {
   renderBoardHook(twentyRooms())
-  expect(FakeSocket.latest.url).toBe(`ws://${window.location.host}/ws?token=t`)
+  expect(FakeSocket.latest.url).toBe(`ws://${window.location.host}/ws`)
+})
+
+test('the token is the first thing sent, once the socket is open', () => {
+  renderBoardHook(twentyRooms())
+  expect(FakeSocket.latest.sent).toEqual([])
+  act(() => FakeSocket.latest.connect())
+  expect(FakeSocket.latest.sent.map((data) => JSON.parse(data)))
+    .toEqual([{ type: 'auth', token: 't' }])
+})
+
+test('the board is fetched again only once the server is listening', async () => {
+  vi.useFakeTimers()
+  const { result } = renderBoardHook(twentyRooms())
+  act(() => FakeSocket.latest.open())
+  await tick(0)
+  act(() => FakeSocket.latest.drop())
+  await tick(1000)
+  const fetched = server.count('/api/board')
+  act(() => FakeSocket.latest.connect())
+  await tick(0)
+  expect(server.count('/api/board')).toBe(fetched)
+  expect(result.current.connected).toBe(false)
+  act(() => FakeSocket.latest.ready())
+  await tick(0)
+  expect(server.count('/api/board')).toBe(fetched + 1)
+  expect(result.current.connected).toBe(true)
 })
 
 test('a push while the board is still loading survives the older snapshot', async () => {
