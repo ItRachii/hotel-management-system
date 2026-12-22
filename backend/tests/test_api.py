@@ -199,6 +199,17 @@ def test_adapters_cannot_speak_for_others(client, fields):
     assert client.app.state.store.all() == []
 
 
+def test_an_event_far_in_the_future_is_rejected(client):
+    now = datetime.now(UTC)
+    for time_sent in (now + timedelta(hours=25), datetime(9999, 12, 31, 23, 59, tzinfo=UTC)):
+        response = post_event(client, raw(time=time_sent.isoformat()))
+        assert response.status_code == 422
+    assert client.app.state.store.all() == []
+    # A source whose clock runs ahead by less than a day is still heard.
+    soon = raw(time=(now + timedelta(hours=23)).isoformat())
+    assert post_event(client, soon).json() == {"stored": True}
+
+
 def test_the_purge_marker_cannot_be_submitted(client):
     event = raw(type="cleaning.started", payload={CLEANING_BEFORE_CHECKOUT: "cleaned"})
     assert post_event(client, event).status_code == 422
@@ -396,6 +407,28 @@ def test_websocket_closes_with_4401_without_a_good_token(client, query):
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
     assert closed.value.code == 4401
+
+
+def messages_for_a_departure(client, role):
+    """What a socket of the role is sent as an occupied room's guests leave."""
+    booking = book_and_check_in(client, "302", 2)
+    with client.websocket_connect(f"/ws?token={token(role)}") as ws:
+        depart(client, booking)
+        messages = [ws.receive_json(), ws.receive_json()]
+    assert [m["room"]["room"] for m in messages] == ["302", "302"]
+    assert all(m["room"]["booking_status"] == "checked_in" for m in messages)
+    return messages
+
+
+def test_websocket_never_sends_the_front_desk_a_party(client):
+    messages = messages_for_a_departure(client, "front_desk")
+    assert all("party" not in m["room"] for m in messages)
+
+
+def test_websocket_sends_managers_the_party_of_an_occupied_room(client):
+    messages = messages_for_a_departure(client, "manager")
+    assert [m["room"]["party"] for m in messages] == [
+        {"size": 2, "location": "in_hotel"}, {"size": 2, "location": "departed"}]
 
 
 def test_websocket_sends_managers_the_board_shape(client):

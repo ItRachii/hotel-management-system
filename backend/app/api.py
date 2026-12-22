@@ -10,7 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from uuid import uuid4
 
@@ -124,6 +124,8 @@ def _summary(event: Event, party_size: int | None) -> str:
 # --- what comes in ---
 
 _CAMERA_STATUS = ("camera.offline", "camera.online")
+# How far ahead of this server a source's clock may put an event.
+_MAX_AHEAD = timedelta(hours=24)
 _ADAPTER_SOURCES = {"lock": "lock", "camera": "camera",
                     "cleaning": "housekeeping", "photo": "housekeeping"}
 
@@ -156,6 +158,9 @@ def _check_adapter_event(event: Event) -> None:
     """Refuse what an adapter may not send, or what the engine could not use."""
     if _ADAPTER_SOURCES.get(event.type.split(".")[0]) != event.source:
         raise HTTPException(422, f"adapters may not send {event.type} from {event.source}")
+    # A time near year 9999 would overflow the countdown on every board request.
+    if event.time > datetime.now(UTC) + _MAX_AHEAD:
+        raise HTTPException(422, "event time is more than 24 hours ahead")
     if CLEANING_BEFORE_CHECKOUT in event.payload:
         raise HTTPException(422, f"payload key {CLEANING_BEFORE_CHECKOUT} is reserved")
     for key, valid in _REQUIRED_PAYLOAD.get(event.type, {}).items():
@@ -291,10 +296,10 @@ def confirm_checkout(room: str, bus: Bus = Depends(_bus),
 @router.post("/api/rooms/{room}/still-staying",
              dependencies=[Depends(auth.require_login)])
 def still_staying(room: str, bus: Bus = Depends(_bus)) -> dict:
-    state = _require_awaiting_confirmation(bus, room)
+    booking_id, party_id = _require_awaiting_confirmation(bus, room)
     stored = bus.ingest(Event(
         id=uuid4().hex, time=datetime.now(UTC), source="desk", type="desk.still_staying",
-        room=room, booking_id=state.booking_id, party_id=state.party_id))
+        room=room, booking_id=booking_id, party_id=party_id))
     return {"stored": stored}
 
 
@@ -303,12 +308,13 @@ def _known_room(room: str) -> None:
         raise HTTPException(404, "unknown room")
 
 
-def _require_awaiting_confirmation(bus: Bus, room: str) -> RoomState:
+def _require_awaiting_confirmation(bus: Bus, room: str) -> tuple[str | None, str | None]:
+    """The waiting stay's booking and party ids, copied while the state is held."""
     _known_room(room)
     with bus.reading() as state:
         if "awaiting_confirmation" not in markers(state.rooms[room]):
             raise HTTPException(409, f"room {room} is not awaiting confirmation")
-        return state.rooms[room]
+        return state.rooms[room].booking_id, state.rooms[room].party_id
 
 
 @contextmanager
