@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 from app.config import Settings
+from simulator import run
 
 EXAMPLE = Path(__file__).resolve().parents[1] / ".env.example"
 
@@ -34,3 +35,19 @@ def test_defaults(monkeypatch):
     assert len(settings.JWT_SECRET) >= 32
     assert settings.ADAPTER_KEY == ""
     assert settings.HOTEL_USERS == []
+
+
+def test_the_env_file_is_found_from_any_directory():
+    assert Settings.model_config["env_file"] == EXAMPLE.with_name(".env")
+
+
+def test_env_example_gives_the_simulator_the_front_desk_login(monkeypatch):
+    for name in ("SIM_USERNAME", "SIM_PASSWORD", "ADAPTER_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    args = run._parse(["--env-file", str(EXAMPLE)])
+    settings = Settings(_env_file=EXAMPLE)  # the extra keys must not upset it
+    [desk] = [u for u in settings.HOTEL_USERS if u.role == "front_desk"]
+    assert args.username == desk.username
+    assert f"dev password for {desk.username}: {args.password}" in EXAMPLE.read_text(
+        encoding="utf-8")
+    assert args.adapter_key == settings.ADAPTER_KEY

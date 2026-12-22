@@ -5,7 +5,8 @@ With the server running, from the backend directory:
     .venv/Scripts/python -m simulator.run --url http://localhost:8000 --speed 60 --seed 1
 
 The front desk login and the adapter key come from --username, --password and
---adapter-key, or from SIM_USERNAME, SIM_PASSWORD and ADAPTER_KEY.
+--adapter-key, else from SIM_USERNAME, SIM_PASSWORD and ADAPTER_KEY in the
+environment, else from the same names in an env file (backend/.env).
 
 One thread runs one queue ordered by simulated time: only the waiting depends on
 --speed. Events carry the real time at which they are sent, because the API
@@ -24,9 +25,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from itertools import count
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
+from dotenv import dotenv_values  # comes with pydantic-settings
 
 from app.events import Event
 from simulator.journeys import (
@@ -37,6 +40,11 @@ _CLEANER_ARRIVES_MINUTES = (2, 8)
 _CONFIRM_AFTER = timedelta(minutes=5)
 _DESK_AFTER = timedelta(minutes=2)
 _FAILED = "unexpected failures"
+# Beside the backend's own settings, wherever the command is run from.
+ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+_CREDENTIALS = (("username", "SIM_USERNAME"),
+                ("password", "SIM_PASSWORD"),
+                ("adapter_key", "ADAPTER_KEY"))
 
 
 class _Day:
@@ -277,19 +285,33 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--speed", type=_speed, default=60.0,
                         help="simulated seconds per real second (default 60)")
     parser.add_argument("--seed", type=int, default=1)
-    for option, variable in (("--username", "SIM_USERNAME"),
-                             ("--password", "SIM_PASSWORD"),
-                             ("--adapter-key", "ADAPTER_KEY")):
-        parser.add_argument(option, default=os.environ.get(variable),
-                            help=f"default: the {variable} environment variable")
+    for name, variable in _CREDENTIALS:
+        parser.add_argument(f"--{name.replace('_', '-')}",
+                            help=f"default: {variable} from the environment "
+                                 "or the env file")
+    parser.add_argument("--env-file", type=Path, default=ENV_FILE,
+                        help="read when a flag and its variable are not set "
+                             "(default: backend/.env)")
     args = parser.parse_args(argv)
-    missing = [name for name, value in (
-        ("--username or SIM_USERNAME", args.username),
-        ("--password or SIM_PASSWORD", args.password),
-        ("--adapter-key or ADAPTER_KEY", args.adapter_key)) if not value]
-    if missing:
-        parser.error("missing " + ", ".join(missing))
+    _fill_in_credentials(parser, args)
     return args
+
+
+def _fill_in_credentials(parser: argparse.ArgumentParser,
+                         args: argparse.Namespace) -> None:
+    """Flag, then environment, then env file; exit naming what none of them has."""
+    from_file = dotenv_values(args.env_file)  # empty if there is no such file
+    missing = []
+    for name, variable in _CREDENTIALS:
+        value = (getattr(args, name) or os.environ.get(variable)
+                 or from_file.get(variable))
+        if value:
+            setattr(args, name, value)
+        else:
+            missing.append(f"{variable} (--{name.replace('_', '-')})")
+    if missing:
+        parser.exit(2, f"missing {', '.join(missing)}: give the flag, set the "
+                       f"environment variable, or add it to {args.env_file}\n")
 
 
 def main(argv: list[str] | None = None) -> int:

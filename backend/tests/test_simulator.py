@@ -3,6 +3,7 @@
 import random
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -318,9 +319,11 @@ def test_an_unlimited_speed_never_sleeps(client):
 # --- the command line ---
 
 @pytest.fixture
-def no_credentials(monkeypatch):
+def no_credentials(monkeypatch, tmp_path):
+    """Nothing in the environment, and no env file, whatever the developer has."""
     for name in ("SIM_USERNAME", "SIM_PASSWORD", "ADAPTER_KEY"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(run, "ENV_FILE", tmp_path / "absent.env")
 
 
 def test_the_cli_needs_credentials(no_credentials, capsys):
@@ -366,3 +369,55 @@ def test_the_cli_reports_a_server_it_cannot_reach(monkeypatch, capsys):
     status = run.main(["--username", "u", "--password", "p", "--adapter-key", "k"])
     assert status == 1
     assert "refused" in capsys.readouterr().err
+
+
+# --- credentials from an env file ---
+
+ENV_FILE_TEXT = """# a comment
+SIM_USERNAME=file-user
+SIM_PASSWORD="file-secret"
+ADAPTER_KEY=file-key
+HOTEL_USERS='[]'
+"""
+
+
+def parsed_credentials(argv):
+    args = run._parse(argv)
+    return args.username, args.password, args.adapter_key
+
+
+def test_the_default_env_file_is_in_the_backend_directory():
+    assert run.ENV_FILE == Path(__file__).resolve().parents[1] / ".env"
+
+
+def test_the_cli_falls_back_to_the_env_file(no_credentials, monkeypatch, tmp_path):
+    env_file = tmp_path / "found.env"
+    env_file.write_text(ENV_FILE_TEXT, encoding="utf-8")
+    monkeypatch.setattr(run, "ENV_FILE", env_file)
+    monkeypatch.chdir(tmp_path)
+    assert parsed_credentials([]) == ("file-user", "file-secret", "file-key")
+
+
+def test_a_flag_beats_the_environment_which_beats_the_env_file(
+        no_credentials, monkeypatch, tmp_path):
+    env_file = tmp_path / "given.env"
+    env_file.write_text(ENV_FILE_TEXT, encoding="utf-8")
+    monkeypatch.setenv("SIM_USERNAME", "environment-user")
+    monkeypatch.setenv("SIM_PASSWORD", "environment-secret")
+    assert parsed_credentials(
+        ["--env-file", str(env_file), "--username", "flag-user"]
+    ) == ("flag-user", "environment-secret", "file-key")
+
+
+def test_what_is_still_missing_is_named_on_one_line_without_any_secret(
+        no_credentials, tmp_path, capsys):
+    env_file = tmp_path / "partial.env"
+    env_file.write_text("SIM_PASSWORD=file-secret\nSIM_USERNAME=\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        run.main(["--env-file", str(env_file), "--adapter-key", "flag-secret"])
+    assert stopped.value.code == 2
+    output = capsys.readouterr()
+    [line] = output.err.splitlines()
+    assert "SIM_USERNAME" in line and "--username" in line and str(env_file) in line
+    assert "SIM_PASSWORD" not in line and "ADAPTER_KEY" not in line
+    assert "secret" not in output.out + output.err
